@@ -1,5 +1,8 @@
 # Bilder
 
+![GitHub License](https://img.shields.io/github/license/kreier/bilder)
+![GitHub Release](https://img.shields.io/github/v/release/kreier/bilder)
+
 Bilder is a self-hosted photo archive and management system designed to organize, catalog, preserve, and manage a large personal photo collection.
 
 The long-term goal is to provide a single, searchable catalog of photographs while keeping the original files under the user's control on a NAS.
