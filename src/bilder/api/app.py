@@ -13,6 +13,7 @@ from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from .. import __version__
 from ..database import connect, count_rows, initialize_database
 
 
@@ -126,7 +127,7 @@ def create_app(
 
     application = FastAPI(
         title="Bilder API",
-        version="0.2.0",
+        version=__version__,
         lifespan=lifespan,
     )
 

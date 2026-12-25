@@ -9,6 +9,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+from . import __version__
 from .database import (
     connect,
     create_file_observation,
@@ -22,7 +23,7 @@ from .database import (
 )
 
 
-SCANNER_VERSION = "0.2.0"
+SCANNER_VERSION = __version__
 
 
 def sha256_file(path: Path, chunk_size: int = 1024 * 1024) -> str:
