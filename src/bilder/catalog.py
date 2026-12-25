@@ -1,0 +1,759 @@
+"""Phase 2 relational SQLite catalogue layer (ADR 0001).
+
+Implements the frozen Phase 2A conceptual data model:
+- Photo (opaque logical identity)
+- File (tracked physical filesystem entry belonging to one Photo)
+- FileVersion (observed byte-level state with SHA-256 hash)
+- PhotoDerivation (directional provenance graph between logical Photos)
+- ScanRoot (configured filesystem target with reproducible config)
+- ScanRun (individual scanner execution with config snapshot and hash)
+- Finding (unclassified or candidate filesystem object)
+- ScanEvent (append-only audit stream)
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+
+PHASE2_TABLES = (
+    "photo",
+    "scan_root",
+    "file",
+    "file_version",
+    "photo_derivation",
+    "scan_run",
+    "finding",
+    "scan_event",
+)
+
+VALID_PHOTO_STATUSES = frozenset({"active", "missing", "quarantined"})
+VALID_FILE_STATES = frozenset({"present", "missing", "excluded"})
+VALID_SCAN_RUN_STATUSES = frozenset(
+    {"running", "completed", "failed", "cancelled", "partial"}
+)
+VALID_FINDING_STATES = frozenset({"current", "missing", "classified"})
+
+
+PHASE2_SCHEMA = """
+PRAGMA foreign_keys = ON;
+
+-- 1. Logical Photo
+CREATE TABLE IF NOT EXISTS photo (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    status          TEXT NOT NULL DEFAULT 'active',
+    created_at      TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at      TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CHECK (status IN ('active', 'missing', 'quarantined'))
+);
+
+-- 2. ScanRoot (configured filesystem target)
+CREATE TABLE IF NOT EXISTS scan_root (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    path            TEXT NOT NULL UNIQUE,
+    label           TEXT,
+    is_active       INTEGER NOT NULL DEFAULT 1,
+    config_json     TEXT,
+    created_at      TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    retired_at      TEXT,
+
+    CHECK (is_active IN (0, 1))
+);
+
+-- 3. Physical File (tracked filesystem entity belonging to one Photo)
+CREATE TABLE IF NOT EXISTS file (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    photo_id        INTEGER NOT NULL,
+    scan_root_id    INTEGER NOT NULL,
+    rel_path        TEXT NOT NULL,
+    filename        TEXT NOT NULL,
+    state           TEXT NOT NULL DEFAULT 'present',
+    created_at      TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at      TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    FOREIGN KEY (photo_id) REFERENCES photo(id) ON DELETE RESTRICT,
+    FOREIGN KEY (scan_root_id) REFERENCES scan_root(id) ON DELETE RESTRICT,
+    UNIQUE(scan_root_id, rel_path),
+    CHECK (state IN ('present', 'missing', 'excluded'))
+);
+
+-- 4. FileVersion (an observed byte state for a File)
+CREATE TABLE IF NOT EXISTS file_version (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    file_id             INTEGER NOT NULL,
+    sha256              TEXT NOT NULL,
+    size_bytes          INTEGER NOT NULL,
+    filesystem_mtime    TEXT NOT NULL,
+    observed_at         TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    FOREIGN KEY (file_id) REFERENCES file(id) ON DELETE RESTRICT,
+    CHECK (size_bytes >= 0)
+);
+
+-- 5. Photo Derivation (provenance graph between logical Photos)
+CREATE TABLE IF NOT EXISTS photo_derivation (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    derived_photo_id    INTEGER NOT NULL,
+    source_photo_id     INTEGER NOT NULL,
+    derivation_type     TEXT NOT NULL,
+    evidence_json       TEXT,
+    created_at          TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    FOREIGN KEY (derived_photo_id) REFERENCES photo(id) ON DELETE RESTRICT,
+    FOREIGN KEY (source_photo_id) REFERENCES photo(id) ON DELETE RESTRICT,
+    UNIQUE(derived_photo_id, source_photo_id, derivation_type),
+    CHECK (derived_photo_id != source_photo_id)
+);
+
+-- 6. ScanRun (individual scanner execution)
+CREATE TABLE IF NOT EXISTS scan_run (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    scan_root_id        INTEGER NOT NULL,
+    status              TEXT NOT NULL,
+    scanner_version     TEXT NOT NULL,
+    config_snapshot     TEXT NOT NULL,
+    config_hash         TEXT NOT NULL,
+    started_at          TEXT NOT NULL,
+    completed_at        TEXT,
+    summary_json        TEXT,
+
+    FOREIGN KEY (scan_root_id) REFERENCES scan_root(id) ON DELETE RESTRICT,
+    CHECK (status IN ('running', 'completed', 'failed', 'cancelled', 'partial'))
+);
+
+-- 7. Finding (unclassified or candidate filesystem object)
+CREATE TABLE IF NOT EXISTS finding (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    scan_run_id         INTEGER NOT NULL,
+    scan_root_id        INTEGER NOT NULL,
+    rel_path            TEXT NOT NULL,
+    filename            TEXT NOT NULL,
+    state               TEXT NOT NULL DEFAULT 'current',
+    classification      TEXT,
+    classified_file_id  INTEGER,
+    evidence_json       TEXT,
+    discovered_at       TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    FOREIGN KEY (scan_run_id) REFERENCES scan_run(id) ON DELETE RESTRICT,
+    FOREIGN KEY (scan_root_id) REFERENCES scan_root(id) ON DELETE RESTRICT,
+    FOREIGN KEY (classified_file_id) REFERENCES file(id) ON DELETE RESTRICT,
+    CHECK (state IN ('current', 'missing', 'classified'))
+);
+
+-- 8. ScanEvent (append-only audit log)
+CREATE TABLE IF NOT EXISTS scan_event (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    scan_run_id         INTEGER NOT NULL,
+    event_type          TEXT NOT NULL,
+    entity_type         TEXT,
+    entity_id           INTEGER,
+    rel_path            TEXT,
+    occurred_at         TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    details_json        TEXT,
+
+    FOREIGN KEY (scan_run_id) REFERENCES scan_run(id) ON DELETE RESTRICT
+);
+
+-- Indexes for efficient Inspector and Scanner navigation
+CREATE INDEX IF NOT EXISTS idx_file_photo ON file(photo_id);
+CREATE INDEX IF NOT EXISTS idx_file_root ON file(scan_root_id);
+CREATE INDEX IF NOT EXISTS idx_file_version_file ON file_version(file_id);
+CREATE INDEX IF NOT EXISTS idx_file_version_sha256 ON file_version(sha256);
+CREATE INDEX IF NOT EXISTS idx_photo_derivation_derived ON photo_derivation(derived_photo_id);
+CREATE INDEX IF NOT EXISTS idx_photo_derivation_source ON photo_derivation(source_photo_id);
+CREATE INDEX IF NOT EXISTS idx_scan_run_root ON scan_run(scan_root_id);
+CREATE INDEX IF NOT EXISTS idx_finding_root ON finding(scan_root_id);
+CREATE INDEX IF NOT EXISTS idx_finding_run ON finding(scan_run_id);
+CREATE INDEX IF NOT EXISTS idx_scan_event_run ON scan_event(scan_run_id);
+CREATE INDEX IF NOT EXISTS idx_scan_event_type ON scan_event(event_type);
+"""
+
+
+def utc_now() -> str:
+    """Return current UTC timestamp in ISO-8601 format."""
+
+    return datetime.now(timezone.utc).isoformat()
+
+
+def canonical_config_json(config: dict[str, Any]) -> str:
+    """Serialize configuration deterministically for hashing and snapshots."""
+
+    return json.dumps(config, sort_keys=True, separators=(",", ":"))
+
+
+def compute_config_hash(config: dict[str, Any] | str) -> str:
+    """Calculate the SHA-256 hash of a canonical configuration snapshot."""
+
+    serialized = (
+        config if isinstance(config, str) else canonical_config_json(config)
+    )
+    return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+
+
+def _serialize_optional_json(payload: dict[str, Any] | str | None) -> str | None:
+    if payload is None:
+        return None
+    if isinstance(payload, str):
+        return payload
+    return json.dumps(payload, sort_keys=True)
+
+
+def connect_catalog(database_path: str | Path) -> sqlite3.Connection:
+    """Open a Phase 2 Bilder SQLite catalogue connection."""
+
+    path = Path(database_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+
+    connection = sqlite3.connect(path)
+    connection.row_factory = sqlite3.Row
+    connection.execute("PRAGMA foreign_keys = ON")
+    return connection
+
+
+def initialize_catalog(connection: sqlite3.Connection) -> None:
+    """Create the Phase 2 relational SQLite schema (ADR 0001)."""
+
+    connection.executescript(PHASE2_SCHEMA)
+    connection.commit()
+
+
+def has_phase2_schema(connection: sqlite3.Connection) -> bool:
+    """Return True if all Phase 2 catalogue tables exist in the database."""
+
+    rows = connection.execute(
+        """
+        SELECT name
+        FROM sqlite_master
+        WHERE type = 'table'
+        """
+    ).fetchall()
+    existing = {row["name"] for row in rows}
+    return all(table in existing for table in PHASE2_TABLES)
+
+
+def create_scan_root(
+    connection: sqlite3.Connection,
+    *,
+    path: str,
+    label: str | None = None,
+    is_active: bool = True,
+    config: dict[str, Any] | None = None,
+    created_at: str | None = None,
+    retired_at: str | None = None,
+) -> int:
+    """Insert a ScanRoot and return its ID."""
+
+    timestamp = created_at or utc_now()
+    config_json = (
+        canonical_config_json(config) if config is not None else None
+    )
+    cursor = connection.execute(
+        """
+        INSERT INTO scan_root (
+            path,
+            label,
+            is_active,
+            config_json,
+            created_at,
+            retired_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?)
+        """,
+        (
+            path,
+            label,
+            1 if is_active else 0,
+            config_json,
+            timestamp,
+            retired_at,
+        ),
+    )
+    connection.commit()
+    return int(cursor.lastrowid)
+
+
+def create_scan_run(
+    connection: sqlite3.Connection,
+    *,
+    scan_root_id: int,
+    scanner_version: str,
+    config_snapshot: dict[str, Any] | str,
+    status: str = "running",
+    started_at: str | None = None,
+    completed_at: str | None = None,
+    summary: dict[str, Any] | None = None,
+) -> int:
+    """Insert a ScanRun with canonical configuration snapshot and hash."""
+
+    if status not in VALID_SCAN_RUN_STATUSES:
+        raise ValueError(f"Invalid scan_run status: {status}")
+
+    snapshot_str = (
+        config_snapshot
+        if isinstance(config_snapshot, str)
+        else canonical_config_json(config_snapshot)
+    )
+    config_hash = compute_config_hash(snapshot_str)
+    summary_json = _serialize_optional_json(summary)
+
+    cursor = connection.execute(
+        """
+        INSERT INTO scan_run (
+            scan_root_id,
+            status,
+            scanner_version,
+            config_snapshot,
+            config_hash,
+            started_at,
+            completed_at,
+            summary_json
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            scan_root_id,
+            status,
+            scanner_version,
+            snapshot_str,
+            config_hash,
+            started_at or utc_now(),
+            completed_at,
+            summary_json,
+        ),
+    )
+    connection.commit()
+    return int(cursor.lastrowid)
+
+
+def finish_scan_run(
+    connection: sqlite3.Connection,
+    scan_run_id: int,
+    *,
+    status: str = "completed",
+    completed_at: str | None = None,
+    summary: dict[str, Any] | None = None,
+) -> None:
+    """Finalize a ScanRun with status, completion time, and optional summary."""
+
+    if status not in VALID_SCAN_RUN_STATUSES - {"running"}:
+        raise ValueError(f"Invalid terminal scan_run status: {status}")
+
+    connection.execute(
+        """
+        UPDATE scan_run
+        SET status = ?,
+            completed_at = ?,
+            summary_json = COALESCE(?, summary_json)
+        WHERE id = ?
+        """,
+        (
+            status,
+            completed_at or utc_now(),
+            _serialize_optional_json(summary),
+            scan_run_id,
+        ),
+    )
+    connection.commit()
+
+
+def create_photo(
+    connection: sqlite3.Connection,
+    *,
+    status: str = "active",
+    created_at: str | None = None,
+    updated_at: str | None = None,
+) -> int:
+    """Create a logical Photo record and return its opaque ID."""
+
+    if status not in VALID_PHOTO_STATUSES:
+        raise ValueError(f"Invalid photo status: {status}")
+
+    created = created_at or utc_now()
+    updated = updated_at or created
+
+    cursor = connection.execute(
+        """
+        INSERT INTO photo (status, created_at, updated_at)
+        VALUES (?, ?, ?)
+        """,
+        (status, created, updated),
+    )
+    connection.commit()
+    return int(cursor.lastrowid)
+
+
+def update_photo_status(
+    connection: sqlite3.Connection,
+    photo_id: int,
+    status: str,
+    *,
+    updated_at: str | None = None,
+) -> None:
+    """Update a Photo's lifecycle status without deleting history."""
+
+    if status not in VALID_PHOTO_STATUSES:
+        raise ValueError(f"Invalid photo status: {status}")
+
+    connection.execute(
+        """
+        UPDATE photo
+        SET status = ?,
+            updated_at = ?
+        WHERE id = ?
+        """,
+        (status, updated_at or utc_now(), photo_id),
+    )
+    connection.commit()
+
+
+def create_file(
+    connection: sqlite3.Connection,
+    *,
+    photo_id: int,
+    scan_root_id: int,
+    rel_path: str,
+    filename: str | None = None,
+    state: str = "present",
+    created_at: str | None = None,
+    updated_at: str | None = None,
+) -> int:
+    """Create a tracked physical File record linked to a logical Photo."""
+
+    if state not in VALID_FILE_STATES:
+        raise ValueError(f"Invalid file state: {state}")
+
+    normalized_rel = rel_path.replace("\\", "/").lstrip("/")
+    resolved_filename = filename or normalized_rel.rsplit("/", 1)[-1]
+    created = created_at or utc_now()
+    updated = updated_at or created
+
+    cursor = connection.execute(
+        """
+        INSERT INTO file (
+            photo_id,
+            scan_root_id,
+            rel_path,
+            filename,
+            state,
+            created_at,
+            updated_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            photo_id,
+            scan_root_id,
+            normalized_rel,
+            resolved_filename,
+            state,
+            created,
+            updated,
+        ),
+    )
+    connection.commit()
+    return int(cursor.lastrowid)
+
+
+def update_file_state(
+    connection: sqlite3.Connection,
+    file_id: int,
+    state: str,
+    *,
+    updated_at: str | None = None,
+) -> None:
+    """Update a File's physical presence state."""
+
+    if state not in VALID_FILE_STATES:
+        raise ValueError(f"Invalid file state: {state}")
+
+    connection.execute(
+        """
+        UPDATE file
+        SET state = ?,
+            updated_at = ?
+        WHERE id = ?
+        """,
+        (state, updated_at or utc_now(), file_id),
+    )
+    connection.commit()
+
+
+def move_file(
+    connection: sqlite3.Connection,
+    file_id: int,
+    *,
+    new_rel_path: str,
+    new_filename: str | None = None,
+    updated_at: str | None = None,
+) -> None:
+    """Update a File's tracked path/filename while preserving its stable file_id."""
+
+    normalized_rel = new_rel_path.replace("\\", "/").lstrip("/")
+    resolved_filename = new_filename or normalized_rel.rsplit("/", 1)[-1]
+
+    connection.execute(
+        """
+        UPDATE file
+        SET rel_path = ?,
+            filename = ?,
+            updated_at = ?
+        WHERE id = ?
+        """,
+        (normalized_rel, resolved_filename, updated_at or utc_now(), file_id),
+    )
+    connection.commit()
+
+
+def create_file_version(
+    connection: sqlite3.Connection,
+    *,
+    file_id: int,
+    sha256: str,
+    size_bytes: int,
+    filesystem_mtime: str,
+    observed_at: str | None = None,
+) -> int:
+    """Record an observed byte-level FileVersion for a File."""
+
+    if size_bytes < 0:
+        raise ValueError("size_bytes must be non-negative")
+
+    cursor = connection.execute(
+        """
+        INSERT INTO file_version (
+            file_id,
+            sha256,
+            size_bytes,
+            filesystem_mtime,
+            observed_at
+        )
+        VALUES (?, ?, ?, ?, ?)
+        """,
+        (
+            file_id,
+            sha256,
+            size_bytes,
+            filesystem_mtime,
+            observed_at or utc_now(),
+        ),
+    )
+    connection.commit()
+    return int(cursor.lastrowid)
+
+
+def create_photo_derivation(
+    connection: sqlite3.Connection,
+    *,
+    derived_photo_id: int,
+    source_photo_id: int,
+    derivation_type: str,
+    evidence: dict[str, Any] | None = None,
+    created_at: str | None = None,
+) -> int:
+    """Record a directional provenance derivation between logical Photos."""
+
+    if derived_photo_id == source_photo_id:
+        raise ValueError("A Photo cannot derive from itself.")
+
+    cursor = connection.execute(
+        """
+        INSERT INTO photo_derivation (
+            derived_photo_id,
+            source_photo_id,
+            derivation_type,
+            evidence_json,
+            created_at
+        )
+        VALUES (?, ?, ?, ?, ?)
+        """,
+        (
+            derived_photo_id,
+            source_photo_id,
+            derivation_type,
+            _serialize_optional_json(evidence),
+            created_at or utc_now(),
+        ),
+    )
+    connection.commit()
+    return int(cursor.lastrowid)
+
+
+def create_finding(
+    connection: sqlite3.Connection,
+    *,
+    scan_run_id: int,
+    scan_root_id: int,
+    rel_path: str,
+    filename: str | None = None,
+    state: str = "current",
+    classification: str | None = None,
+    classified_file_id: int | None = None,
+    evidence: dict[str, Any] | None = None,
+    discovered_at: str | None = None,
+) -> int:
+    """Record an unclassified or candidate filesystem object."""
+
+    if state not in VALID_FINDING_STATES:
+        raise ValueError(f"Invalid finding state: {state}")
+
+    normalized_rel = rel_path.replace("\\", "/").lstrip("/")
+    resolved_filename = filename or normalized_rel.rsplit("/", 1)[-1]
+
+    cursor = connection.execute(
+        """
+        INSERT INTO finding (
+            scan_run_id,
+            scan_root_id,
+            rel_path,
+            filename,
+            state,
+            classification,
+            classified_file_id,
+            evidence_json,
+            discovered_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            scan_run_id,
+            scan_root_id,
+            normalized_rel,
+            resolved_filename,
+            state,
+            classification,
+            classified_file_id,
+            _serialize_optional_json(evidence),
+            discovered_at or utc_now(),
+        ),
+    )
+    connection.commit()
+    return int(cursor.lastrowid)
+
+
+def classify_finding(
+    connection: sqlite3.Connection,
+    finding_id: int,
+    *,
+    classified_file_id: int,
+    classification: str = "promoted_to_file",
+    evidence: dict[str, Any] | None = None,
+) -> None:
+    """Promote a Finding into a cataloged File while preserving provenance."""
+
+    connection.execute(
+        """
+        UPDATE finding
+        SET state = 'classified',
+            classification = ?,
+            classified_file_id = ?,
+            evidence_json = COALESCE(?, evidence_json)
+        WHERE id = ?
+        """,
+        (
+            classification,
+            classified_file_id,
+            _serialize_optional_json(evidence),
+            finding_id,
+        ),
+    )
+    connection.commit()
+
+
+def record_scan_event(
+    connection: sqlite3.Connection,
+    *,
+    scan_run_id: int,
+    event_type: str,
+    entity_type: str | None = None,
+    entity_id: int | None = None,
+    rel_path: str | None = None,
+    occurred_at: str | None = None,
+    details: dict[str, Any] | None = None,
+) -> int:
+    """Append an immutable audit event to scan_event."""
+
+    cursor = connection.execute(
+        """
+        INSERT INTO scan_event (
+            scan_run_id,
+            event_type,
+            entity_type,
+            entity_id,
+            rel_path,
+            occurred_at,
+            details_json
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            scan_run_id,
+            event_type,
+            entity_type,
+            entity_id,
+            rel_path,
+            occurred_at or utc_now(),
+            _serialize_optional_json(details),
+        ),
+    )
+    connection.commit()
+    return int(cursor.lastrowid)
+
+
+def catalog_counts(connection: sqlite3.Connection) -> dict[str, Any]:
+    """Return structured aggregate counts for the Phase 2B Dashboard."""
+
+    def grouped(table: str, column: str) -> dict[str, int]:
+        rows = connection.execute(
+            f"SELECT {column} AS key, COUNT(*) AS count FROM {table} GROUP BY {column}"
+        ).fetchall()
+        return {str(row["key"]): int(row["count"]) for row in rows}
+
+    def total(table: str) -> int:
+        row = connection.execute(
+            f"SELECT COUNT(*) AS count FROM {table}"
+        ).fetchone()
+        return int(row["count"])
+
+    photos_by_status = grouped("photo", "status")
+    files_by_state = grouped("file", "state")
+    findings_by_state = grouped("finding", "state")
+    runs_by_status = grouped("scan_run", "status")
+
+    return {
+        "photos": {
+            "total": total("photo"),
+            "active": photos_by_status.get("active", 0),
+            "missing": photos_by_status.get("missing", 0),
+            "quarantined": photos_by_status.get("quarantined", 0),
+        },
+        "files": {
+            "total": total("file"),
+            "present": files_by_state.get("present", 0),
+            "missing": files_by_state.get("missing", 0),
+            "excluded": files_by_state.get("excluded", 0),
+        },
+        "file_versions": total("file_version"),
+        "photo_derivations": total("photo_derivation"),
+        "findings": {
+            "total": total("finding"),
+            "current": findings_by_state.get("current", 0),
+            "missing": findings_by_state.get("missing", 0),
+            "classified": findings_by_state.get("classified", 0),
+        },
+        "scan_roots": total("scan_root"),
+        "scan_runs": {
+            "total": total("scan_run"),
+            "completed": runs_by_status.get("completed", 0),
+            "failed": runs_by_status.get("failed", 0),
+            "running": runs_by_status.get("running", 0),
+            "cancelled": runs_by_status.get("cancelled", 0),
+            "partial": runs_by_status.get("partial", 0),
+        },
+        "scan_events": total("scan_event"),
+    }
