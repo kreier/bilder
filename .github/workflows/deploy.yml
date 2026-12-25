@@ -49,6 +49,7 @@ jobs:
         run: npm run build
         env:
           VITE_BASE_PATH: /bilder/
+          VITE_FORCE_WASM: "true"
 
       - name: Setup Pages
         uses: actions/configure-pages@v6

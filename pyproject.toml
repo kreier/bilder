@@ -12,6 +12,15 @@ dependencies = [
     "uvicorn[standard]",
 ]
 
+[project.optional-dependencies]
+dev = [
+    "httpx",
+    "pytest",
+]
+
+[project.scripts]
+bilder = "bilder.scanner:main"
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 

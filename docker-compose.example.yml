@@ -1,0 +1,31 @@
+services:
+  bilder:
+    image: ghcr.io/kreier/bilder:latest
+    container_name: bilder
+    restart: unless-stopped
+    user: "${PUID:-1000}:${PGID:-1000}"
+    environment:
+      BILDER_DATABASE: /data/db/bilder.db
+      BILDER_BASE_PATH: /bilder
+    volumes:
+      # Store the SQLite database on local disk (never on an SMB/NFS share).
+      - ${DB_HOST_PATH:-./data/db}:/data/db
+      # Mount your canonical NAS photo archive read-only.
+      - ${PHOTOS_HOST_PATH:-/mnt/nas/photos}:/data/photos:ro
+    networks:
+      - traefik
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.bilder.rule=Host(`${BILDER_HOST:-bilder.example.com}`) && PathPrefix(`/bilder`)"
+      - "traefik.http.routers.bilder.entrypoints=${TRAEFIK_ENTRYPOINT:-websecure}"
+      - "traefik.http.routers.bilder.tls=true"
+      # Uncomment and point to your certresolver if Traefik manages TLS certificates:
+      # - "traefik.http.routers.bilder.tls.certresolver=letsencrypt"
+      # Strongly recommended before loading personal photo data — protect /bilder with auth or LAN/VPN allowlist:
+      # - "traefik.http.routers.bilder.middlewares=lan-only@file"
+      - "traefik.http.services.bilder.loadbalancer.server.port=8000"
+
+networks:
+  traefik:
+    external: true
+    name: ${TRAEFIK_NETWORK:-traefik}

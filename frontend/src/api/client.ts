@@ -1,12 +1,26 @@
 import { getWasmHealth, getWasmOverview } from "./wasm";
 
-const API_BASE_URL =
-    import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000";
+function resolveApiBaseUrl(): string {
+    const configured = import.meta.env.VITE_API_BASE_URL;
+    if (configured !== undefined && configured !== "") {
+        return configured.replace(/\/+$/, "");
+    }
 
-// In production on GitHub Pages (when no custom backend URL is specified) or if explicitly requested, default to WASM
-const FORCE_WASM =
-    import.meta.env.VITE_FORCE_WASM === "true" ||
-    (import.meta.env.PROD && !import.meta.env.VITE_API_BASE_URL);
+    const baseUrl = import.meta.env.BASE_URL || "/";
+    if (baseUrl === "/" || baseUrl === "./") {
+        return "";
+    }
+
+    return baseUrl.replace(/\/+$/, "");
+}
+
+const API_BASE_URL = resolveApiBaseUrl();
+
+// Static GitHub Pages builds opt into in-browser SQLite WASM via VITE_FORCE_WASM=true.
+const FORCE_WASM = import.meta.env.VITE_FORCE_WASM === "true";
+
+// Optional fallback when explicitly requested.
+const ALLOW_WASM_FALLBACK = import.meta.env.VITE_WASM_FALLBACK === "true";
 
 export interface LatestScan {
     id: number;
@@ -50,11 +64,14 @@ export async function getOverview(): Promise<Overview> {
     try {
         return await request<Overview>("/api/overview");
     } catch (err) {
-        console.warn(
-            "FastAPI backend not reachable, falling back to in-browser SQLite WASM:",
-            err,
-        );
-        return getWasmOverview();
+        if (ALLOW_WASM_FALLBACK) {
+            console.warn(
+                "FastAPI backend not reachable, falling back to in-browser SQLite WASM:",
+                err,
+            );
+            return getWasmOverview();
+        }
+        throw err;
     }
 }
 
@@ -70,10 +87,13 @@ export async function getHealth(): Promise<{
     try {
         return await request("/api/health");
     } catch (err) {
-        console.warn(
-            "FastAPI backend not reachable, falling back to in-browser SQLite WASM:",
-            err,
-        );
-        return getWasmHealth();
+        if (ALLOW_WASM_FALLBACK) {
+            console.warn(
+                "FastAPI backend not reachable, falling back to in-browser SQLite WASM:",
+                err,
+            );
+            return getWasmHealth();
+        }
+        throw err;
     }
 }

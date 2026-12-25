@@ -3,93 +3,250 @@
 from __future__ import annotations
 
 import os
+from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Any
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
+from starlette.types import ASGIApp, Receive, Scope, Send
 
-from ..database import connect, count_rows
-
-
-DATABASE_PATH = Path(
-    os.environ.get("BILDER_DATABASE", "bilder.db")
-)
+from ..database import connect, count_rows, initialize_database
 
 
-app = FastAPI(
-    title="Bilder API",
-    version="0.2.0",
-)
+def normalize_base_path(base_path: str | None) -> str:
+    """Normalize a URL base path to '' or '/prefix' with no trailing slash."""
+
+    if not base_path:
+        return ""
+
+    stripped = base_path.strip()
+    if not stripped or stripped == "/":
+        return ""
+
+    return "/" + stripped.strip("/")
 
 
-# Vite's development server runs on port 5173 by default.
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=[
+def resolve_default_static_dir() -> Path | None:
+    """Locate the built frontend directory if present."""
+
+    env_dir = os.environ.get("BILDER_STATIC_DIR")
+    if env_dir:
+        candidate = Path(env_dir).expanduser()
+        return candidate if (candidate / "index.html").is_file() else None
+
+    repo_dist = Path(__file__).resolve().parents[3] / "frontend" / "dist"
+    if (repo_dist / "index.html").is_file():
+        return repo_dist
+
+    return None
+
+
+class BasePathMiddleware:
+    """Allow the app to work under both '/' and an optional URL prefix.
+
+    This ensures consistent behavior behind Traefik regardless of whether
+    StripPrefix is configured, as well as when accessed directly on port 8000.
+    """
+
+    def __init__(self, app: ASGIApp, base_path: str) -> None:
+        self.app = app
+        self.base_path = normalize_base_path(base_path)
+
+    async def __call__(
+        self,
+        scope: Scope,
+        receive: Receive,
+        send: Send,
+    ) -> None:
+        if not self.base_path or scope["type"] not in {"http", "websocket"}:
+            await self.app(scope, receive, send)
+            return
+
+        path: str = scope.get("path", "")
+
+        if path == self.base_path and scope["type"] == "http":
+            query = scope.get("query_string", b"").decode("latin-1")
+            target = f"{self.base_path}/"
+            if query:
+                target = f"{target}?{query}"
+            response = RedirectResponse(url=target, status_code=307)
+            await response(scope, receive, send)
+            return
+
+        prefix_with_slash = f"{self.base_path}/"
+        if path.startswith(prefix_with_slash):
+            updated_scope = dict(scope)
+            updated_scope["path"] = path[len(self.base_path) :]
+            await self.app(updated_scope, receive, send)
+            return
+
+        await self.app(scope, receive, send)
+
+
+def create_app(
+    database_path: str | Path | None = None,
+    *,
+    base_path: str | None = None,
+    static_dir: str | Path | None = None,
+) -> FastAPI:
+    """Create and configure the Bilder FastAPI application."""
+
+    db_path = Path(
+        database_path
+        if database_path is not None
+        else os.environ.get("BILDER_DATABASE", "bilder.db")
+    )
+
+    effective_base_path = normalize_base_path(
+        base_path
+        if base_path is not None
+        else os.environ.get("BILDER_BASE_PATH", "/bilder")
+    )
+
+    resolved_static_dir: Path | None
+    if static_dir is not None:
+        candidate = Path(static_dir)
+        resolved_static_dir = (
+            candidate if (candidate / "index.html").is_file() else None
+        )
+    else:
+        resolved_static_dir = resolve_default_static_dir()
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        connection = connect(db_path)
+        try:
+            initialize_database(connection)
+        finally:
+            connection.close()
+        yield
+
+    application = FastAPI(
+        title="Bilder API",
+        version="0.2.0",
+        lifespan=lifespan,
+    )
+
+    cors_origins = [
         "http://localhost:5173",
         "http://127.0.0.1:5173",
-    ],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+    ]
+    extra_origins = os.environ.get("BILDER_CORS_ORIGINS", "")
+    if extra_origins:
+        cors_origins.extend(
+            origin.strip()
+            for origin in extra_origins.split(",")
+            if origin.strip()
+        )
 
+    application.add_middleware(
+        CORSMiddleware,
+        allow_origins=cors_origins,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
 
-@app.get("/api/health")
-def health() -> dict[str, str]:
-    """Return a simple API health status."""
+    if effective_base_path:
+        application.add_middleware(
+            BasePathMiddleware,
+            base_path=effective_base_path,
+        )
 
-    return {
-        "status": "ok",
-        "application": "bilder",
-    }
-
-
-@app.get("/api/overview")
-def overview() -> dict:
-    """Return the current catalogue overview."""
-
-    connection = connect(DATABASE_PATH)
-
-    try:
-        counts = {
-            "sources": count_rows(connection, "source"),
-            "scan_sessions": count_rows(connection, "scan_session"),
-            "file_versions": count_rows(connection, "file_version"),
-            "source_copies": count_rows(connection, "source_copy"),
-            "file_observations": count_rows(
-                connection,
-                "file_observation",
-            ),
-        }
-
-        latest_scan = connection.execute(
-            """
-            SELECT
-                scan_session.id,
-                scan_session.started_at,
-                scan_session.completed_at,
-                scan_session.status,
-                scan_session.scan_root,
-                scan_session.scanner_version,
-                source.name AS source_name
-            FROM scan_session
-            JOIN source
-                ON source.id = scan_session.source_id
-            ORDER BY scan_session.id DESC
-            LIMIT 1
-            """
-        ).fetchone()
+    @application.get("/api/health")
+    def health() -> dict[str, str]:
+        """Return a simple API health status."""
 
         return {
-            "database": str(DATABASE_PATH),
-            "counts": counts,
-            "latest_scan": (
-                dict(latest_scan)
-                if latest_scan is not None
-                else None
-            ),
+            "status": "ok",
+            "application": "bilder",
         }
 
-    finally:
-        connection.close()
+    @application.get("/api/overview")
+    def overview() -> dict[str, Any]:
+        """Return the current catalogue overview."""
+
+        connection = connect(db_path)
+
+        try:
+            initialize_database(connection)
+
+            counts = {
+                "sources": count_rows(connection, "source"),
+                "scan_sessions": count_rows(connection, "scan_session"),
+                "file_versions": count_rows(connection, "file_version"),
+                "source_copies": count_rows(connection, "source_copy"),
+                "file_observations": count_rows(
+                    connection,
+                    "file_observation",
+                ),
+            }
+
+            latest_scan = connection.execute(
+                """
+                SELECT
+                    scan_session.id,
+                    scan_session.started_at,
+                    scan_session.completed_at,
+                    scan_session.status,
+                    scan_session.scan_root,
+                    scan_session.scanner_version,
+                    source.name AS source_name
+                FROM scan_session
+                JOIN source
+                    ON source.id = scan_session.source_id
+                ORDER BY scan_session.id DESC
+                LIMIT 1
+                """
+            ).fetchone()
+
+            return {
+                "database": str(db_path),
+                "counts": counts,
+                "latest_scan": (
+                    dict(latest_scan)
+                    if latest_scan is not None
+                    else None
+                ),
+            }
+
+        finally:
+            connection.close()
+
+    if resolved_static_dir is not None:
+        static_root = resolved_static_dir.resolve()
+        assets_dir = static_root / "assets"
+        if assets_dir.is_dir():
+            application.mount(
+                "/assets",
+                StaticFiles(directory=assets_dir),
+                name="assets",
+            )
+
+        index_file = static_root / "index.html"
+
+        @application.get("/", include_in_schema=False)
+        def serve_index() -> FileResponse:
+            return FileResponse(index_file)
+
+        @application.get("/{full_path:path}", include_in_schema=False)
+        def serve_spa(full_path: str) -> FileResponse:
+            if full_path == "api" or full_path.startswith("api/"):
+                raise HTTPException(status_code=404, detail="Not found")
+
+            requested = (static_root / full_path).resolve()
+            if (
+                requested.is_relative_to(static_root)
+                and requested.is_file()
+            ):
+                return FileResponse(requested)
+
+            return FileResponse(index_file)
+
+    return application
+
+
+app = create_app()
