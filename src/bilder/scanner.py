@@ -6,8 +6,11 @@ import argparse
 import hashlib
 import mimetypes
 import sys
+import threading
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 from . import __version__
 from .database import (
@@ -21,6 +24,7 @@ from .database import (
     initialize_database,
     reconcile_source_copies,
 )
+from .sources import is_hidden_entry
 
 
 SCANNER_VERSION = __version__
@@ -55,10 +59,19 @@ def determine_file_type(path: Path) -> str:
     return file_type or "application/octet-stream"
 
 
+class ScanCancelledError(Exception):
+    """Raised when a scan is cancelled before completion."""
+
+
 def scan(
     database_path: str | Path,
     source_path: str | Path,
     source_name: str | None = None,
+    *,
+    include_hidden: bool = False,
+    quiet: bool = False,
+    progress_callback: Callable[[dict[str, Any]], None] | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> int:
     """Scan a filesystem tree and record its observations.
 
@@ -94,12 +107,32 @@ def scan(
             scanner_version=SCANNER_VERSION,
         )
 
+        files_processed = 0
+        bytes_hashed = 0
+
+        if progress_callback is not None:
+            progress_callback(
+                {
+                    "scan_session_id": scan_session_id,
+                    "files_processed": 0,
+                    "bytes_hashed": 0,
+                    "current_file": None,
+                }
+            )
+
         try:
             for path in sorted(root.rglob("*")):
+                if cancel_event is not None and cancel_event.is_set():
+                    raise ScanCancelledError("Scan cancelled.")
+
                 if not path.is_file():
                     continue
 
                 relative_path = path.relative_to(root)
+                if not include_hidden and any(
+                    is_hidden_entry(part) for part in relative_path.parts
+                ):
+                    continue
 
                 stat = path.stat()
 
@@ -138,12 +171,33 @@ def scan(
                     classification="discovered",
                 )
 
-                print(
-                    f"{relative_path} "
-                    f"{size} bytes "
-                    f"{digest}"
-                )
+                files_processed += 1
+                bytes_hashed += size
 
+                if progress_callback is not None:
+                    progress_callback(
+                        {
+                            "scan_session_id": scan_session_id,
+                            "files_processed": files_processed,
+                            "bytes_hashed": bytes_hashed,
+                            "current_file": str(relative_path),
+                        }
+                    )
+
+                if not quiet:
+                    print(
+                        f"{relative_path} "
+                        f"{size} bytes "
+                        f"{digest}"
+                    )
+
+        except ScanCancelledError:
+            finish_scan_session(
+                connection,
+                scan_session_id,
+                status="cancelled",
+            )
+            raise
         except Exception:
             finish_scan_session(
                 connection,

@@ -158,3 +158,33 @@ def test_unconfigured_source_when_no_env_vars():
         status = connector.describe()
         assert status.configured is False
         assert status.connected is False
+
+
+def test_filesystem_estimate_tree_counts_folders_files_and_bytes(tmp_path):
+    (tmp_path / "1993" / "summer").mkdir(parents=True)
+    (tmp_path / "2024").mkdir()
+    (tmp_path / "@eaDir" / "thumbs").mkdir(parents=True)
+
+    (tmp_path / "root.jpg").write_bytes(b"a" * 100)
+    (tmp_path / "1993" / "a.jpg").write_bytes(b"b" * 250)
+    (tmp_path / "1993" / "summer" / "b.jpg").write_bytes(b"c" * 350)
+    (tmp_path / "2024" / "c.jpg").write_bytes(b"d" * 1000)
+    (tmp_path / "@eaDir" / "thumbs" / "t.jpg").write_bytes(b"e" * 9999)
+
+    connector = FilesystemSourceConnector(name="Synthetic NAS", root_path=tmp_path)
+    estimate = connector.estimate_tree("")
+
+    assert estimate.total_folders == 3  # 1993, 1993/summer, 2024
+    assert estimate.total_files == 4  # root + 3 in year folders (skips @eaDir)
+    assert estimate.total_bytes == 1700
+    assert estimate.root_files_count == 1
+    assert estimate.root_files_bytes == 100
+    assert estimate.skipped_hidden == 1
+
+    by_name = {c.name: c for c in estimate.children}
+    assert by_name["1993"].folder_count == 1
+    assert by_name["1993"].file_count == 2
+    assert by_name["1993"].total_bytes == 600
+    assert by_name["2024"].folder_count == 0
+    assert by_name["2024"].file_count == 1
+    assert by_name["2024"].total_bytes == 1000

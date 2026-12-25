@@ -1,5 +1,7 @@
 """Tests for the Bilder FastAPI application."""
 
+import time
+
 from fastapi.testclient import TestClient
 
 from bilder import __version__
@@ -115,3 +117,86 @@ def test_source_connect_folders_scans_and_system_endpoints(tmp_path):
         assert system.status_code == 200
         assert system.json()["version"] == __version__
         assert system.json()["source"]["connected"] is True
+
+
+def test_background_estimate_and_folder_scan_endpoints(tmp_path):
+    db_path = tmp_path / "bilder.db"
+    photo_root = tmp_path / "nas_photos"
+    (photo_root / "1993").mkdir(parents=True)
+    (photo_root / "1993" / "p1.jpg").write_bytes(b"photo-one")
+    (photo_root / "1993" / "p2.jpg").write_bytes(b"photo-two")
+    (photo_root / "1993" / "@eaDir").mkdir()
+    (photo_root / "1993" / "@eaDir" / "thumb.jpg").write_bytes(b"skip-me")
+
+    connector = FilesystemSourceConnector(name="Synthetic DS", root_path=photo_root)
+    app = create_app(
+        database_path=db_path,
+        base_path="/bilder",
+        static_dir=tmp_path / "none",
+        source_connector=connector,
+    )
+
+    with TestClient(app) as client:
+        # 1. Start background metadata estimate
+        est_start = client.post("/bilder/api/source/estimate", json={"path": ""})
+        assert est_start.status_code == 200
+
+        est_status = None
+        for _ in range(50):
+            est_status = client.get("/bilder/api/source/estimate").json()
+            if est_status["status"] != "running":
+                break
+            time.sleep(0.02)
+
+        assert est_status is not None
+        assert est_status["status"] == "completed"
+        assert est_status["result"]["total_files"] == 2
+        assert est_status["result"]["children"][0]["name"] == "1993"
+        assert est_status["result"]["children"][0]["file_count"] == 2
+
+        # 2. Start background scan of just the 1993 folder
+        scan_start = client.post("/bilder/api/scans/start", json={"path": "1993"})
+        assert scan_start.status_code == 200
+
+        scan_status = None
+        for _ in range(50):
+            scan_status = client.get("/bilder/api/scans/job").json()
+            if scan_status["status"] != "running":
+                break
+            time.sleep(0.02)
+
+        assert scan_status is not None
+        assert scan_status["status"] == "completed"
+        assert scan_status["scan_session_id"] == 1
+        assert scan_status["files_processed"] == 2
+
+        # 3. Verify SQLite overview and scans updated (excluding @eaDir)
+        overview = client.get("/bilder/api/overview").json()
+        assert overview["counts"]["file_observations"] == 2
+        assert overview["counts"]["file_versions"] == 2
+        assert overview["counts"]["scan_sessions"] == 1
+        assert overview["latest_scan"]["source_name"] == "Synthetic DS (1993)"
+
+        # 4. Verify folder listing now flags 1993 as already scanned
+        folders_after = client.get("/bilder/api/source/folders").json()
+        folder_1993 = folders_after["listing"]["folders"][0]
+        assert folder_1993["name"] == "1993"
+        assert folder_1993["last_scan"]["status"] == "completed"
+        assert folder_1993["last_scan"]["present_files"] == 2
+
+        # Path traversal still rejected on scan start
+        bad_scan = client.post("/bilder/api/scans/start", json={"path": "../outside"})
+        assert bad_scan.status_code == 400
+
+    # 5. Simulate backend restart: persisted estimate must survive in SQLite
+    restarted_app = create_app(
+        database_path=db_path,
+        base_path="/bilder",
+        static_dir=tmp_path / "none",
+        source_connector=connector,
+    )
+    with TestClient(restarted_app) as restarted_client:
+        cached = restarted_client.get("/bilder/api/source/estimate?path=").json()
+        assert cached["status"] == "completed"
+        assert cached["result"]["total_files"] == 2
+        assert cached["result"]["children"][0]["name"] == "1993"

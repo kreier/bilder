@@ -64,10 +64,18 @@ export interface SourceStatus {
     latency_ms: number | null;
 }
 
+export interface FolderScanSummary {
+    scan_session_id: number;
+    status: string;
+    completed_at: string | null;
+    present_files: number;
+}
+
 export interface FolderEntry {
     name: string;
     rel_path: string;
     modified_at: string | null;
+    last_scan?: FolderScanSummary | null;
 }
 
 export interface FolderListing {
@@ -77,11 +85,63 @@ export interface FolderListing {
     folder_count: number;
     file_count: number;
     hidden_count: number;
+    current_scan?: FolderScanSummary | null;
 }
 
 export interface FolderResponse {
     source: SourceStatus;
     listing: FolderListing;
+}
+
+export interface FolderEstimate {
+    name: string;
+    rel_path: string;
+    folder_count: number;
+    file_count: number;
+    total_bytes: number;
+    estimated_hash_seconds: number;
+}
+
+export interface TreeEstimate {
+    rel_path: string;
+    total_folders: number;
+    total_files: number;
+    total_bytes: number;
+    root_files_count: number;
+    root_files_bytes: number;
+    skipped_hidden: number;
+    error_count: number;
+    duration_ms: number;
+    estimated_hash_seconds: number;
+    assumed_mb_per_sec: number;
+    children: FolderEstimate[];
+}
+
+export interface EstimateJobStatus {
+    status: "idle" | "running" | "completed" | "cancelled" | "failed";
+    rel_path: string;
+    include_hidden: boolean;
+    folders_visited: number;
+    files_counted: number;
+    total_bytes: number;
+    current_folder: string | null;
+    started_at: string | null;
+    completed_at: string | null;
+    error: string | null;
+    result: TreeEstimate | null;
+}
+
+export interface ScanJobStatus {
+    status: "idle" | "running" | "completed" | "cancelled" | "failed";
+    rel_path: string;
+    source_name: string | null;
+    scan_session_id: number | null;
+    files_processed: number;
+    bytes_hashed: number;
+    current_file: string | null;
+    started_at: string | null;
+    completed_at: string | null;
+    error: string | null;
 }
 
 export interface SystemInfo {
@@ -212,4 +272,103 @@ export async function getSystemInfo(): Promise<SystemInfo> {
     }
 
     return request<SystemInfo>("/api/system");
+}
+
+export async function getEstimateStatus(
+    path?: string,
+): Promise<EstimateJobStatus> {
+    if (FORCE_WASM) {
+        return {
+            status: "idle",
+            rel_path: "",
+            include_hidden: false,
+            folders_visited: 0,
+            files_counted: 0,
+            total_bytes: 0,
+            current_folder: null,
+            started_at: null,
+            completed_at: null,
+            error: null,
+            result: null,
+        };
+    }
+
+    if (path !== undefined) {
+        const params = new URLSearchParams({ path });
+        return request<EstimateJobStatus>(
+            `/api/source/estimate?${params.toString()}`,
+        );
+    }
+
+    return request<EstimateJobStatus>("/api/source/estimate");
+}
+
+export async function startEstimate(
+    path = "",
+    includeHidden = false,
+): Promise<EstimateJobStatus> {
+    if (FORCE_WASM) {
+        throw new Error(
+            "Folder estimation requires the self-hosted Bilder backend.",
+        );
+    }
+
+    return request<EstimateJobStatus>("/api/source/estimate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path, include_hidden: includeHidden }),
+    });
+}
+
+export async function cancelEstimate(): Promise<EstimateJobStatus> {
+    return request<EstimateJobStatus>("/api/source/estimate/cancel", {
+        method: "POST",
+    });
+}
+
+export async function getScanJobStatus(): Promise<ScanJobStatus> {
+    if (FORCE_WASM) {
+        return {
+            status: "idle",
+            rel_path: "",
+            source_name: null,
+            scan_session_id: null,
+            files_processed: 0,
+            bytes_hashed: 0,
+            current_file: null,
+            started_at: null,
+            completed_at: null,
+            error: null,
+        };
+    }
+
+    return request<ScanJobStatus>("/api/scans/job");
+}
+
+export async function startFolderScan(
+    path = "",
+    includeHidden = false,
+    sourceName?: string,
+): Promise<ScanJobStatus> {
+    if (FORCE_WASM) {
+        throw new Error(
+            "Folder scanning requires the self-hosted Bilder backend.",
+        );
+    }
+
+    return request<ScanJobStatus>("/api/scans/start", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+            path,
+            include_hidden: includeHidden,
+            source_name: sourceName ?? null,
+        }),
+    });
+}
+
+export async function cancelFolderScan(): Promise<ScanJobStatus> {
+    return request<ScanJobStatus>("/api/scans/job/cancel", {
+        method: "POST",
+    });
 }

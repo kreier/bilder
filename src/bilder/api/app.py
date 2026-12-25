@@ -12,17 +12,31 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from .. import __version__
 from ..database import connect, count_rows, initialize_database
+from ..jobs import BackgroundJobManager, JobConflictError
 from ..sources import (
+    FilesystemSourceConnector,
     InvalidSourcePathError,
     SourceConnector,
     SourceError,
     SourceStatus,
     load_source_from_env,
 )
+
+
+class EstimateRequest(BaseModel):
+    path: str = ""
+    include_hidden: bool = False
+
+
+class StartScanRequest(BaseModel):
+    path: str = ""
+    source_name: str | None = None
+    include_hidden: bool = False
 
 
 load_dotenv(override=False)
@@ -134,6 +148,10 @@ def create_app(
         else load_source_from_env()
     )
     last_source_status: dict[str, SourceStatus | None] = {"value": None}
+    jobs = BackgroundJobManager(
+        database_path=db_path,
+        source_connector=connector,
+    )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -287,6 +305,56 @@ def create_app(
         last_source_status["value"] = status
         return status.to_dict()
 
+    def _lookup_scanned_paths(
+        target_paths: dict[str, str],
+    ) -> dict[str, dict[str, Any]]:
+        """Map relative paths to their latest completed scan summary in SQLite."""
+
+        if not target_paths:
+            return {}
+
+        connection = connect(db_path)
+        try:
+            initialize_database(connection)
+            rows = connection.execute(
+                """
+                SELECT
+                    s.id AS scan_session_id,
+                    s.scan_root,
+                    s.status,
+                    s.completed_at,
+                    s.started_at,
+                    (
+                        SELECT COUNT(*)
+                        FROM source_copy sc
+                        WHERE sc.source_id = s.source_id
+                          AND sc.state = 'present'
+                    ) AS present_files
+                FROM scan_session s
+                WHERE s.status = 'completed'
+                ORDER BY s.id DESC
+                """
+            ).fetchall()
+        finally:
+            connection.close()
+
+        latest_by_root: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            scan_root = str(row["scan_root"])
+            if scan_root not in latest_by_root:
+                latest_by_root[scan_root] = {
+                    "scan_session_id": int(row["scan_session_id"]),
+                    "status": str(row["status"]),
+                    "completed_at": row["completed_at"] or row["started_at"],
+                    "present_files": int(row["present_files"]),
+                }
+
+        matched: dict[str, dict[str, Any]] = {}
+        for rel_path, resolved_str in target_paths.items():
+            if resolved_str in latest_by_root:
+                matched[rel_path] = latest_by_root[resolved_str]
+        return matched
+
     @application.get("/api/source/folders")
     def source_folders(
         path: str = Query(default=""),
@@ -304,10 +372,98 @@ def create_app(
         except SourceError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
 
+        scanned_map: dict[str, dict[str, Any]] = {}
+        if isinstance(connector, FilesystemSourceConnector):
+            try:
+                root_resolved = connector.root_path.resolve()
+                target_paths: dict[str, str] = {
+                    listing.rel_path: str(
+                        (root_resolved / listing.rel_path).resolve()
+                        if listing.rel_path
+                        else root_resolved
+                    )
+                }
+                for folder in listing.folders:
+                    target_paths[folder.rel_path] = str(
+                        (root_resolved / folder.rel_path).resolve()
+                    )
+                scanned_map = _lookup_scanned_paths(target_paths)
+            except OSError:
+                scanned_map = {}
+
+        listing_dict = listing.to_dict()
+        for folder_dict in listing_dict["folders"]:
+            folder_dict["last_scan"] = scanned_map.get(folder_dict["rel_path"])
+        listing_dict["current_scan"] = scanned_map.get(listing.rel_path)
+
         return {
             "source": (last_source_status["value"] or connector.describe()).to_dict(),
-            "listing": listing.to_dict(),
+            "listing": listing_dict,
         }
+
+    @application.get("/api/source/estimate")
+    def source_estimate_status(
+        path: str | None = Query(default=None),
+    ) -> dict[str, Any]:
+        """Return live progress or latest persisted result of the folder estimate."""
+
+        try:
+            return jobs.get_estimate_status(rel_path=path)
+        except InvalidSourcePathError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @application.post("/api/source/estimate")
+    def source_estimate_start(payload: EstimateRequest | None = None) -> dict[str, Any]:
+        """Start a read-only metadata-only size & folder count walk."""
+
+        req = payload or EstimateRequest()
+        try:
+            return jobs.start_estimate(
+                rel_path=req.path,
+                include_hidden=req.include_hidden,
+            )
+        except InvalidSourcePathError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except JobConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except SourceError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    @application.post("/api/source/estimate/cancel")
+    def source_estimate_cancel() -> dict[str, Any]:
+        """Cancel an in-flight folder estimate."""
+
+        return jobs.cancel_estimate()
+
+    @application.get("/api/scans/job")
+    def scan_job_status() -> dict[str, Any]:
+        """Return live progress or latest outcome of the background folder scanner."""
+
+        return jobs.get_scan_status()
+
+    @application.post("/api/scans/start")
+    def scan_job_start(payload: StartScanRequest | None = None) -> dict[str, Any]:
+        """Start a read-only content scan of a folder into the SQLite catalogue."""
+
+        req = payload or StartScanRequest()
+        try:
+            return jobs.start_scan(
+                rel_path=req.path,
+                source_name=req.source_name,
+                include_hidden=req.include_hidden,
+            )
+        except InvalidSourcePathError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except JobConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except SourceError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @application.post("/api/scans/job/cancel")
+    def scan_job_cancel() -> dict[str, Any]:
+        """Cancel an in-flight folder scan safely without marking missing files."""
+
+        return jobs.cancel_scan()
 
     @application.get("/api/system")
     def system_info() -> dict[str, Any]:

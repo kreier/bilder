@@ -4,6 +4,20 @@ All notable changes to Bilder are documented here.
 
 Bilder is in active early development. The changelog records development milestones, architectural freezes, and releases.
 
+## v0.2.3 — Folder Size Estimator, Live UI Scanning & Phase 2 Schema Groundwork (2026-12-26)
+
+### Metadata-Only Folder Estimator & Background UI Scanner
+- Added non-hashing recursive folder/size estimation (`estimate_tree`) in [`src/bilder/sources.py`](src/bilder/sources.py) for both `filesystem` and `smb` sources, skipping Synology/OS metadata (`@eaDir`, `#recycle`, `.DS_Store`) by default and estimating full-hash duration.
+- Added thread-safe [`src/bilder/jobs.py`](src/bilder/jobs.py) background job coordinator and FastAPI endpoints (`/api/source/estimate`, `/api/scans/start`, `/api/scans/job`, and cancel routes) with safe cancellation that never marks existing files missing.
+- Updated [`src/bilder/api/app.py`](src/bilder/api/app.py) so `GET /api/source/folders` reports `last_scan` status and cataloged file counts for already-scanned folders.
+- Updated **Browse** ([`frontend/src/pages/Browse.tsx`](frontend/src/pages/Browse.tsx)) with **Estimate Scan Time for All Folders**, a guard requiring a root estimate before **Scan Entire Root**, an extra long-duration confirmation dialog when the estimate exceeds 10 minutes, live progress banners, and **`✓ SCANNED`** badges with **Rescan** buttons.
+
+### Stage 2B Groundwork (ADR 0001 Schema & Synthetic Fixtures)
+- Implemented the frozen Phase 2 relational SQLite schema in [`src/bilder/catalog.py`](src/bilder/catalog.py) (`photo`, `scan_root`, `file`, `file_version`, `photo_derivation`, `scan_run`, `finding`, `scan_event`).
+- Added the 11-scenario deterministic synthetic catalog generator in [`tests/fixtures/generate_catalog.py`](tests/fixtures/generate_catalog.py) and full validation tests in [`tests/test_catalog.py`](tests/test_catalog.py).
+
+---
+
 ## v0.2.2 — Read-Only Source Connection, Root Folder Explorer & Navigation Shell (2026-12-26)
 
 ### Read-Only Source Connectors & API

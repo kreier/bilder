@@ -1,0 +1,374 @@
+"""Background job coordinator for read-only folder estimation and scanning."""
+
+from __future__ import annotations
+
+import json
+import threading
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from .database import connect
+from .scanner import ScanCancelledError, scan
+from .sources import (
+    EstimateCancelledError,
+    FilesystemSourceConnector,
+    SourceConnector,
+    SourceError,
+    normalize_relative_path,
+)
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+ESTIMATE_CACHE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS folder_estimate_cache (
+    rel_path        TEXT PRIMARY KEY,
+    include_hidden  INTEGER NOT NULL DEFAULT 0,
+    completed_at    TEXT NOT NULL,
+    result_json     TEXT NOT NULL
+);
+"""
+
+
+class JobConflictError(Exception):
+    """Raised when attempting to start a job while one of the same type is running."""
+
+
+class BackgroundJobManager:
+    """Thread-safe manager for single-flight estimate and scan background jobs."""
+
+    def __init__(
+        self,
+        *,
+        database_path: Path,
+        source_connector: SourceConnector,
+    ) -> None:
+        self.database_path = database_path
+        self.source_connector = source_connector
+
+        self._lock = threading.Lock()
+
+        self._estimate_cancel = threading.Event()
+        self._estimate_state: dict[str, Any] = {
+            "status": "idle",
+            "rel_path": "",
+            "include_hidden": False,
+            "folders_visited": 0,
+            "files_counted": 0,
+            "total_bytes": 0,
+            "current_folder": None,
+            "started_at": None,
+            "completed_at": None,
+            "error": None,
+            "result": None,
+        }
+
+        self._scan_cancel = threading.Event()
+        self._scan_state: dict[str, Any] = {
+            "status": "idle",
+            "rel_path": "",
+            "source_name": None,
+            "scan_session_id": None,
+            "files_processed": 0,
+            "bytes_hashed": 0,
+            "current_file": None,
+            "started_at": None,
+            "completed_at": None,
+            "error": None,
+        }
+
+    def _save_estimate_cache(
+        self,
+        *,
+        rel_path: str,
+        include_hidden: bool,
+        completed_at: str,
+        result: dict[str, Any],
+    ) -> None:
+        connection = connect(self.database_path)
+        try:
+            connection.executescript(ESTIMATE_CACHE_SCHEMA)
+            connection.execute(
+                """
+                INSERT INTO folder_estimate_cache (
+                    rel_path,
+                    include_hidden,
+                    completed_at,
+                    result_json
+                )
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(rel_path) DO UPDATE SET
+                    include_hidden = excluded.include_hidden,
+                    completed_at = excluded.completed_at,
+                    result_json = excluded.result_json
+                """,
+                (
+                    rel_path,
+                    1 if include_hidden else 0,
+                    completed_at,
+                    json.dumps(result),
+                ),
+            )
+            connection.commit()
+        finally:
+            connection.close()
+
+    def _load_estimate_cache(self, rel_path: str) -> dict[str, Any] | None:
+        if not self.database_path.exists():
+            return None
+
+        connection = connect(self.database_path)
+        try:
+            connection.executescript(ESTIMATE_CACHE_SCHEMA)
+            row = connection.execute(
+                """
+                SELECT rel_path, include_hidden, completed_at, result_json
+                FROM folder_estimate_cache
+                WHERE rel_path = ?
+                """,
+                (rel_path,),
+            ).fetchone()
+            if row is None:
+                return None
+
+            result = json.loads(row["result_json"])
+            return {
+                "status": "completed",
+                "rel_path": row["rel_path"],
+                "include_hidden": bool(row["include_hidden"]),
+                "folders_visited": int(result.get("total_folders", 0)),
+                "files_counted": int(result.get("total_files", 0)),
+                "total_bytes": int(result.get("total_bytes", 0)),
+                "current_folder": None,
+                "started_at": None,
+                "completed_at": row["completed_at"],
+                "error": None,
+                "result": result,
+            }
+        except Exception:
+            return None
+        finally:
+            connection.close()
+
+    # ------------------------------------------------------------------
+    # Metadata-only tree estimate job
+    # ------------------------------------------------------------------
+    def get_estimate_status(self, rel_path: str | None = None) -> dict[str, Any]:
+        with self._lock:
+            current = dict(self._estimate_state)
+
+        if current["status"] == "running":
+            return current
+
+        target_path = (
+            normalize_relative_path(rel_path)
+            if rel_path is not None
+            else current["rel_path"]
+        )
+
+        if (
+            current["status"] == "completed"
+            and current["result"] is not None
+            and current["rel_path"] == target_path
+        ):
+            return current
+
+        cached = self._load_estimate_cache(target_path)
+        if cached is not None:
+            return cached
+
+        return current
+
+    def start_estimate(
+        self,
+        *,
+        rel_path: str = "",
+        include_hidden: bool = False,
+    ) -> dict[str, Any]:
+        normalized = normalize_relative_path(rel_path)
+
+        with self._lock:
+            if self._estimate_state["status"] == "running":
+                raise JobConflictError("A folder estimate is already running.")
+
+            self._estimate_cancel = threading.Event()
+            cancel_event = self._estimate_cancel
+            self._estimate_state = {
+                "status": "running",
+                "rel_path": normalized,
+                "include_hidden": include_hidden,
+                "folders_visited": 0,
+                "files_counted": 0,
+                "total_bytes": 0,
+                "current_folder": normalized or "/",
+                "started_at": _utc_now(),
+                "completed_at": None,
+                "error": None,
+                "result": None,
+            }
+            snapshot = dict(self._estimate_state)
+
+        def on_progress(progress: dict[str, Any]) -> None:
+            with self._lock:
+                self._estimate_state["folders_visited"] = progress["folders_visited"]
+                self._estimate_state["files_counted"] = progress["files_counted"]
+                self._estimate_state["total_bytes"] = progress["total_bytes"]
+                self._estimate_state["current_folder"] = progress["current_folder"]
+
+        def worker() -> None:
+            try:
+                estimate = self.source_connector.estimate_tree(
+                    normalized,
+                    include_hidden=include_hidden,
+                    progress_callback=on_progress,
+                    cancel_event=cancel_event,
+                )
+                completed_at = _utc_now()
+                result_dict = estimate.to_dict()
+                try:
+                    self._save_estimate_cache(
+                        rel_path=normalized,
+                        include_hidden=include_hidden,
+                        completed_at=completed_at,
+                        result=result_dict,
+                    )
+                except Exception:
+                    pass
+                with self._lock:
+                    self._estimate_state["status"] = "completed"
+                    self._estimate_state["folders_visited"] = estimate.total_folders
+                    self._estimate_state["files_counted"] = estimate.total_files
+                    self._estimate_state["total_bytes"] = estimate.total_bytes
+                    self._estimate_state["current_folder"] = None
+                    self._estimate_state["completed_at"] = completed_at
+                    self._estimate_state["result"] = result_dict
+            except EstimateCancelledError as exc:
+                with self._lock:
+                    self._estimate_state["status"] = "cancelled"
+                    self._estimate_state["current_folder"] = None
+                    self._estimate_state["completed_at"] = _utc_now()
+                    self._estimate_state["error"] = str(exc)
+            except Exception as exc:
+                with self._lock:
+                    self._estimate_state["status"] = "failed"
+                    self._estimate_state["current_folder"] = None
+                    self._estimate_state["completed_at"] = _utc_now()
+                    self._estimate_state["error"] = str(exc)
+
+        thread = threading.Thread(
+            target=worker,
+            name="bilder-estimate-worker",
+            daemon=True,
+        )
+        thread.start()
+        return snapshot
+
+    def cancel_estimate(self) -> dict[str, Any]:
+        with self._lock:
+            if self._estimate_state["status"] == "running":
+                self._estimate_cancel.set()
+            return dict(self._estimate_state)
+
+    # ------------------------------------------------------------------
+    # Read-only content scan job
+    # ------------------------------------------------------------------
+    def get_scan_status(self) -> dict[str, Any]:
+        with self._lock:
+            return dict(self._scan_state)
+
+    def start_scan(
+        self,
+        *,
+        rel_path: str = "",
+        source_name: str | None = None,
+        include_hidden: bool = False,
+    ) -> dict[str, Any]:
+        if not isinstance(self.source_connector, FilesystemSourceConnector):
+            raise SourceError(
+                "UI folder scanning requires a mounted filesystem source "
+                "(set BILDER_SOURCE_TYPE=filesystem and BILDER_SOURCE_PATH)."
+            )
+
+        normalized, target_dir = self.source_connector.resolve_host_directory(rel_path)
+        effective_name = (
+            source_name.strip()
+            if source_name and source_name.strip()
+            else (
+                f"{self.source_connector.name} ({normalized})"
+                if normalized
+                else self.source_connector.name
+            )
+        )
+
+        with self._lock:
+            if self._scan_state["status"] == "running":
+                raise JobConflictError("A folder scan is already running.")
+
+            self._scan_cancel = threading.Event()
+            cancel_event = self._scan_cancel
+            self._scan_state = {
+                "status": "running",
+                "rel_path": normalized,
+                "source_name": effective_name,
+                "scan_session_id": None,
+                "files_processed": 0,
+                "bytes_hashed": 0,
+                "current_file": None,
+                "started_at": _utc_now(),
+                "completed_at": None,
+                "error": None,
+            }
+            snapshot = dict(self._scan_state)
+
+        def on_progress(progress: dict[str, Any]) -> None:
+            with self._lock:
+                self._scan_state["scan_session_id"] = progress["scan_session_id"]
+                self._scan_state["files_processed"] = progress["files_processed"]
+                self._scan_state["bytes_hashed"] = progress["bytes_hashed"]
+                self._scan_state["current_file"] = progress["current_file"]
+
+        def worker() -> None:
+            try:
+                session_id = scan(
+                    database_path=self.database_path,
+                    source_path=target_dir,
+                    source_name=effective_name,
+                    include_hidden=include_hidden,
+                    quiet=True,
+                    progress_callback=on_progress,
+                    cancel_event=cancel_event,
+                )
+                with self._lock:
+                    self._scan_state["status"] = "completed"
+                    self._scan_state["scan_session_id"] = session_id
+                    self._scan_state["current_file"] = None
+                    self._scan_state["completed_at"] = _utc_now()
+            except ScanCancelledError as exc:
+                with self._lock:
+                    self._scan_state["status"] = "cancelled"
+                    self._scan_state["current_file"] = None
+                    self._scan_state["completed_at"] = _utc_now()
+                    self._scan_state["error"] = str(exc)
+            except Exception as exc:
+                with self._lock:
+                    self._scan_state["status"] = "failed"
+                    self._scan_state["current_file"] = None
+                    self._scan_state["completed_at"] = _utc_now()
+                    self._scan_state["error"] = str(exc)
+
+        thread = threading.Thread(
+            target=worker,
+            name="bilder-scan-worker",
+            daemon=True,
+        )
+        thread.start()
+        return snapshot
+
+    def cancel_scan(self) -> dict[str, Any]:
+        with self._lock:
+            if self._scan_state["status"] == "running":
+                self._scan_cancel.set()
+            return dict(self._scan_state)

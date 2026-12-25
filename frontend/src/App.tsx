@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 
+import { getHealth } from "./api/client";
 import AppLayout, { type SectionId } from "./layouts/AppLayout";
 import Browse from "./pages/Browse";
 import Diagnostics from "./pages/Diagnostics";
@@ -32,6 +33,7 @@ function App() {
     const [activeSection, setActiveSection] = useState<SectionId>(() =>
         readSectionFromHash(),
     );
+    const [version, setVersion] = useState("0.2.3");
 
     useEffect(() => {
         const handleHashChange = () => {
@@ -39,6 +41,25 @@ function App() {
         };
         window.addEventListener("hashchange", handleHashChange);
         return () => window.removeEventListener("hashchange", handleHashChange);
+    }, []);
+
+    useEffect(() => {
+        let active = true;
+        getHealth()
+            .then((health) => {
+                if (!active) {
+                    return;
+                }
+                if (health.version) {
+                    setVersion(health.version);
+                }
+            })
+            .catch(() => {
+                // Keep fallback version when backend is unreachable.
+            });
+        return () => {
+            active = false;
+        };
     }, []);
 
     const navigate = (section: SectionId) => {
@@ -54,7 +75,7 @@ function App() {
             case "overview":
                 return <Overview />;
             case "browse":
-                return <Browse />;
+                return <Browse onNavigate={navigate} />;
             case "search":
                 return (
                     <PlaceholderPage
@@ -121,7 +142,11 @@ function App() {
     };
 
     return (
-        <AppLayout activeSection={activeSection} onNavigate={navigate}>
+        <AppLayout
+            activeSection={activeSection}
+            onNavigate={navigate}
+            version={version}
+        >
             {renderPage()}
         </AppLayout>
     );

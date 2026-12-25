@@ -10,8 +10,10 @@ Connectors never expose secrets in status responses and never mutate source file
 from __future__ import annotations
 
 import os
+import threading
 import time
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -73,6 +75,74 @@ class FolderListing:
             "file_count": self.file_count,
             "hidden_count": self.hidden_count,
         }
+
+
+@dataclass(frozen=True)
+class FolderEstimate:
+    """Metadata-only recursive summary for one immediate child folder."""
+
+    name: str
+    rel_path: str
+    folder_count: int
+    file_count: int
+    total_bytes: int
+    estimated_hash_seconds: int
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class TreeEstimate:
+    """Metadata-only recursive size & count estimate (zero file bytes read)."""
+
+    rel_path: str
+    total_folders: int
+    total_files: int
+    total_bytes: int
+    root_files_count: int
+    root_files_bytes: int
+    skipped_hidden: int
+    error_count: int
+    duration_ms: int
+    estimated_hash_seconds: int
+    assumed_mb_per_sec: int
+    children: list[FolderEstimate]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "rel_path": self.rel_path,
+            "total_folders": self.total_folders,
+            "total_files": self.total_files,
+            "total_bytes": self.total_bytes,
+            "root_files_count": self.root_files_count,
+            "root_files_bytes": self.root_files_bytes,
+            "skipped_hidden": self.skipped_hidden,
+            "error_count": self.error_count,
+            "duration_ms": self.duration_ms,
+            "estimated_hash_seconds": self.estimated_hash_seconds,
+            "assumed_mb_per_sec": self.assumed_mb_per_sec,
+            "children": [child.to_dict() for child in self.children],
+        }
+
+
+DEFAULT_ESTIMATED_MB_PER_SEC = 50
+
+
+def estimate_hash_seconds(
+    total_bytes: int,
+    mb_per_sec: int = DEFAULT_ESTIMATED_MB_PER_SEC,
+) -> int:
+    """Estimate full SHA-256 read duration at a conservative LAN NAS throughput."""
+
+    if total_bytes <= 0:
+        return 0
+    bytes_per_sec = max(mb_per_sec, 1) * 1024 * 1024
+    return max(1, int(round(total_bytes / bytes_per_sec)))
+
+
+class EstimateCancelledError(SourceError):
+    """Raised when a metadata tree estimate is cancelled by the user."""
 
 
 @dataclass(frozen=True)
@@ -190,6 +260,17 @@ class SourceConnector(ABC):
     ) -> FolderListing:
         """List folders and count files at a single directory layer (non-recursive)."""
 
+    @abstractmethod
+    def estimate_tree(
+        self,
+        rel_path: str = "",
+        *,
+        include_hidden: bool = False,
+        progress_callback: Callable[[dict[str, Any]], None] | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> TreeEstimate:
+        """Recursively count folders, files, and bytes using metadata only (no hashing)."""
+
 
 class UnconfiguredSourceConnector(SourceConnector):
     """Fallback connector used when no source environment variables are set."""
@@ -229,6 +310,16 @@ class UnconfiguredSourceConnector(SourceConnector):
         *,
         include_hidden: bool = False,
     ) -> FolderListing:
+        raise SourceError(self.describe().message)
+
+    def estimate_tree(
+        self,
+        rel_path: str = "",
+        *,
+        include_hidden: bool = False,
+        progress_callback: Callable[[dict[str, Any]], None] | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> TreeEstimate:
         raise SourceError(self.describe().message)
 
 
@@ -370,6 +461,155 @@ class FilesystemSourceConnector(SourceConnector):
             folder_count=len(folders),
             file_count=file_count,
             hidden_count=hidden_count,
+        )
+
+    def resolve_host_directory(self, rel_path: str = "") -> tuple[str, Path]:
+        """Resolve and validate a relative path to a concrete local directory."""
+
+        normalized, target = self._resolve_target(rel_path)
+        if not target.exists():
+            raise SourceError(f"Directory does not exist: {normalized or '/'}")
+        if not target.is_dir():
+            raise SourceError(f"Path is not a directory: {normalized or '/'}")
+        return normalized, target
+
+    def estimate_tree(
+        self,
+        rel_path: str = "",
+        *,
+        include_hidden: bool = False,
+        progress_callback: Callable[[dict[str, Any]], None] | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> TreeEstimate:
+        normalized, target = self.resolve_host_directory(rel_path)
+        started = time.monotonic()
+
+        total_folders = 0
+        total_files = 0
+        total_bytes = 0
+        root_files_count = 0
+        root_files_bytes = 0
+        skipped_hidden = 0
+        error_count = 0
+        children_results: list[FolderEstimate] = []
+
+        def emit_progress(current_folder: str) -> None:
+            if progress_callback is not None:
+                progress_callback(
+                    {
+                        "folders_visited": total_folders,
+                        "files_counted": total_files,
+                        "total_bytes": total_bytes,
+                        "current_folder": current_folder,
+                    }
+                )
+
+        def walk_subtree(dir_path: Path, rel_prefix: str) -> tuple[int, int, int]:
+            nonlocal total_folders, total_files, total_bytes, skipped_hidden, error_count
+
+            sub_folders = 0
+            sub_files = 0
+            sub_bytes = 0
+            stack: list[tuple[Path, str]] = [(dir_path, rel_prefix)]
+
+            while stack:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise EstimateCancelledError("Estimate cancelled.")
+
+                current_dir, current_rel = stack.pop()
+                try:
+                    with os.scandir(current_dir) as entries:
+                        for entry in entries:
+                            if is_hidden_entry(entry.name):
+                                skipped_hidden += 1
+                                if not include_hidden:
+                                    continue
+
+                            try:
+                                if entry.is_dir(follow_symlinks=False):
+                                    sub_folders += 1
+                                    total_folders += 1
+                                    child_rel = f"{current_rel}/{entry.name}"
+                                    stack.append((Path(entry.path), child_rel))
+                                elif entry.is_file(follow_symlinks=False):
+                                    size = entry.stat(follow_symlinks=False).st_size
+                                    sub_files += 1
+                                    sub_bytes += size
+                                    total_files += 1
+                                    total_bytes += size
+                            except OSError:
+                                error_count += 1
+                except OSError:
+                    error_count += 1
+
+                if total_folders % 10 == 0:
+                    emit_progress(current_rel)
+
+            return sub_folders, sub_files, sub_bytes
+
+        top_dirs: list[tuple[str, Path, str]] = []
+        try:
+            with os.scandir(target) as entries:
+                for entry in entries:
+                    if is_hidden_entry(entry.name):
+                        skipped_hidden += 1
+                        if not include_hidden:
+                            continue
+
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            child_rel = (
+                                f"{normalized}/{entry.name}"
+                                if normalized
+                                else entry.name
+                            )
+                            top_dirs.append((entry.name, Path(entry.path), child_rel))
+                        elif entry.is_file(follow_symlinks=False):
+                            size = entry.stat(follow_symlinks=False).st_size
+                            root_files_count += 1
+                            root_files_bytes += size
+                            total_files += 1
+                            total_bytes += size
+                    except OSError:
+                        error_count += 1
+        except OSError as exc:
+            raise SourceError(f"Could not read directory: {exc}") from exc
+
+        top_dirs.sort(key=lambda item: (item[0].casefold(), item[0]))
+
+        for name, dir_path, child_rel in top_dirs:
+            if cancel_event is not None and cancel_event.is_set():
+                raise EstimateCancelledError("Estimate cancelled.")
+
+            total_folders += 1
+            emit_progress(child_rel)
+            sub_folders, sub_files, sub_bytes = walk_subtree(dir_path, child_rel)
+            children_results.append(
+                FolderEstimate(
+                    name=name,
+                    rel_path=child_rel,
+                    folder_count=sub_folders,
+                    file_count=sub_files,
+                    total_bytes=sub_bytes,
+                    estimated_hash_seconds=estimate_hash_seconds(sub_bytes),
+                )
+            )
+            emit_progress(child_rel)
+
+        duration_ms = int((time.monotonic() - started) * 1000)
+        return TreeEstimate(
+            rel_path=normalized,
+            total_folders=total_folders,
+            total_files=total_files,
+            total_bytes=total_bytes,
+            root_files_count=root_files_count,
+            root_files_bytes=root_files_bytes,
+            skipped_hidden=skipped_hidden,
+            error_count=error_count,
+            duration_ms=duration_ms,
+            estimated_hash_seconds=estimate_hash_seconds(total_bytes),
+            assumed_mb_per_sec=DEFAULT_ESTIMATED_MB_PER_SEC,
+            children=children_results,
         )
 
 
@@ -582,6 +822,155 @@ class SmbSourceConnector(SourceConnector):
             folder_count=len(folders),
             file_count=file_count,
             hidden_count=hidden_count,
+        )
+
+    def estimate_tree(
+        self,
+        rel_path: str = "",
+        *,
+        include_hidden: bool = False,
+        progress_callback: Callable[[dict[str, Any]], None] | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> TreeEstimate:
+        try:
+            import smbclient
+        except ImportError as exc:
+            raise SourceError(f"smbprotocol is not installed: {exc}") from exc
+
+        normalized, unc_root = self._unc_path(rel_path)
+        started = time.monotonic()
+        smb_kwargs = self._smb_kwargs()
+
+        total_folders = 0
+        total_files = 0
+        total_bytes = 0
+        root_files_count = 0
+        root_files_bytes = 0
+        skipped_hidden = 0
+        error_count = 0
+        children_results: list[FolderEstimate] = []
+
+        def emit_progress(current_folder: str) -> None:
+            if progress_callback is not None:
+                progress_callback(
+                    {
+                        "folders_visited": total_folders,
+                        "files_counted": total_files,
+                        "total_bytes": total_bytes,
+                        "current_folder": current_folder,
+                    }
+                )
+
+        def walk_smb_subtree(unc_dir: str, rel_prefix: str) -> tuple[int, int, int]:
+            nonlocal total_folders, total_files, total_bytes, skipped_hidden, error_count
+
+            sub_folders = 0
+            sub_files = 0
+            sub_bytes = 0
+            stack: list[tuple[str, str]] = [(unc_dir, rel_prefix)]
+
+            while stack:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise EstimateCancelledError("Estimate cancelled.")
+
+                current_unc, current_rel = stack.pop()
+                try:
+                    with smbclient.scandir(current_unc, **smb_kwargs) as entries:
+                        for entry in entries:
+                            if is_hidden_entry(entry.name):
+                                skipped_hidden += 1
+                                if not include_hidden:
+                                    continue
+
+                            try:
+                                if entry.is_dir(follow_symlinks=False):
+                                    sub_folders += 1
+                                    total_folders += 1
+                                    child_rel = f"{current_rel}/{entry.name}"
+                                    stack.append(
+                                        (f"{current_unc}\\{entry.name}", child_rel)
+                                    )
+                                elif entry.is_file(follow_symlinks=False):
+                                    size = entry.stat(follow_symlinks=False).st_size
+                                    sub_files += 1
+                                    sub_bytes += size
+                                    total_files += 1
+                                    total_bytes += size
+                            except OSError:
+                                error_count += 1
+                except Exception:
+                    error_count += 1
+
+                if total_folders % 10 == 0:
+                    emit_progress(current_rel)
+
+            return sub_folders, sub_files, sub_bytes
+
+        top_dirs: list[tuple[str, str, str]] = []
+        try:
+            with smbclient.scandir(unc_root, **smb_kwargs) as entries:
+                for entry in entries:
+                    if is_hidden_entry(entry.name):
+                        skipped_hidden += 1
+                        if not include_hidden:
+                            continue
+
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            child_rel = (
+                                f"{normalized}/{entry.name}"
+                                if normalized
+                                else entry.name
+                            )
+                            top_dirs.append(
+                                (entry.name, f"{unc_root}\\{entry.name}", child_rel)
+                            )
+                        elif entry.is_file(follow_symlinks=False):
+                            size = entry.stat(follow_symlinks=False).st_size
+                            root_files_count += 1
+                            root_files_bytes += size
+                            total_files += 1
+                            total_bytes += size
+                    except OSError:
+                        error_count += 1
+        except Exception as exc:
+            raise SourceError(f"Could not read SMB directory: {exc}") from exc
+
+        top_dirs.sort(key=lambda item: (item[0].casefold(), item[0]))
+
+        for name, unc_dir, child_rel in top_dirs:
+            if cancel_event is not None and cancel_event.is_set():
+                raise EstimateCancelledError("Estimate cancelled.")
+
+            total_folders += 1
+            emit_progress(child_rel)
+            sub_folders, sub_files, sub_bytes = walk_smb_subtree(unc_dir, child_rel)
+            children_results.append(
+                FolderEstimate(
+                    name=name,
+                    rel_path=child_rel,
+                    folder_count=sub_folders,
+                    file_count=sub_files,
+                    total_bytes=sub_bytes,
+                    estimated_hash_seconds=estimate_hash_seconds(sub_bytes),
+                )
+            )
+            emit_progress(child_rel)
+
+        duration_ms = int((time.monotonic() - started) * 1000)
+        return TreeEstimate(
+            rel_path=normalized,
+            total_folders=total_folders,
+            total_files=total_files,
+            total_bytes=total_bytes,
+            root_files_count=root_files_count,
+            root_files_bytes=root_files_bytes,
+            skipped_hidden=skipped_hidden,
+            error_count=error_count,
+            duration_ms=duration_ms,
+            estimated_hash_seconds=estimate_hash_seconds(total_bytes),
+            assumed_mb_per_sec=DEFAULT_ESTIMATED_MB_PER_SEC,
+            children=children_results,
         )
 
 

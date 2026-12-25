@@ -1,15 +1,59 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
+    cancelEstimate,
+    cancelFolderScan,
     connectSource,
+    getEstimateStatus,
+    getScanJobStatus,
     getSourceFolders,
     getSourceStatus,
+    startEstimate,
+    startFolderScan,
+    type EstimateJobStatus,
     type FolderEntry,
+    type FolderEstimate,
     type FolderListing,
+    type ScanJobStatus,
     type SourceStatus,
 } from "../api/client";
+import type { SectionId } from "../layouts/AppLayout";
 
-function Browse() {
+interface BrowseProps {
+    onNavigate?: (section: SectionId) => void;
+}
+
+function formatBytes(bytes: number): string {
+    if (bytes <= 0) {
+        return "0 B";
+    }
+    const units = ["B", "KB", "MB", "GB", "TB"];
+    const exp = Math.min(
+        Math.floor(Math.log(bytes) / Math.log(1024)),
+        units.length - 1,
+    );
+    const value = bytes / 1024 ** exp;
+    return `${value >= 100 || exp === 0 ? value.toFixed(0) : value.toFixed(1)} ${units[exp]}`;
+}
+
+function formatDuration(seconds: number): string {
+    if (seconds <= 0) {
+        return "<1s";
+    }
+    if (seconds < 60) {
+        return `~${seconds}s`;
+    }
+    const mins = Math.floor(seconds / 60);
+    const secs = seconds % 60;
+    if (mins < 60) {
+        return secs > 0 ? `~${mins}m ${secs}s` : `~${mins}m`;
+    }
+    const hours = Math.floor(mins / 60);
+    const remMins = mins % 60;
+    return remMins > 0 ? `~${hours}h ${remMins}m` : `~${hours}h`;
+}
+
+function Browse({ onNavigate }: BrowseProps) {
     const [status, setStatus] = useState<SourceStatus | null>(null);
     const [listing, setListing] = useState<FolderListing | null>(null);
     const [currentPath, setCurrentPath] = useState("");
@@ -21,6 +65,12 @@ function Browse() {
     const [loadingFolders, setLoadingFolders] = useState(false);
     const [error, setError] = useState<string | null>(null);
 
+    const [estimateJob, setEstimateJob] = useState<EstimateJobStatus | null>(
+        null,
+    );
+    const [scanJob, setScanJob] = useState<ScanJobStatus | null>(null);
+    const prevScanStatusRef = useRef<string | null>(null);
+
     const loadLayer = useCallback(
         async (targetPath: string, showHidden: boolean) => {
             setLoadingFolders(true);
@@ -31,6 +81,15 @@ function Browse() {
                 setListing(response.listing);
                 setCurrentPath(response.listing.rel_path);
                 setSelectedFolder(null);
+                getEstimateStatus(response.listing.rel_path)
+                    .then((cachedEst) => {
+                        setEstimateJob((prev) =>
+                            prev?.status === "running" ? prev : cachedEst,
+                        );
+                    })
+                    .catch(() => {
+                        // Ignore cache lookup failures.
+                    });
             } catch (err: unknown) {
                 setError(
                     err instanceof Error
@@ -66,14 +125,21 @@ function Browse() {
         }
     }, [includeHidden, loadLayer]);
 
+    // Initial status + active background job check
     useEffect(() => {
         let active = true;
-        getSourceStatus()
-            .then((initialStatus) => {
+        Promise.all([
+            getSourceStatus(),
+            getEstimateStatus(""),
+            getScanJobStatus(),
+        ])
+            .then(([initialStatus, initialEstimate, initialScan]) => {
                 if (!active) {
                     return;
                 }
                 setStatus(initialStatus);
+                setEstimateJob(initialEstimate);
+                setScanJob(initialScan);
                 if (initialStatus.connected) {
                     void loadLayer("", false);
                 }
@@ -93,14 +159,183 @@ function Browse() {
         };
     }, [loadLayer]);
 
+    // Poll estimate job while running
+    useEffect(() => {
+        if (estimateJob?.status !== "running") {
+            return;
+        }
+        const timer = window.setInterval(() => {
+            getEstimateStatus()
+                .then(setEstimateJob)
+                .catch(() => {
+                    // Keep polling on transient dev reload hiccups.
+                });
+        }, 700);
+        return () => window.clearInterval(timer);
+    }, [estimateJob?.status]);
+
+    // Poll scan job while running
+    useEffect(() => {
+        if (scanJob?.status !== "running") {
+            return;
+        }
+        const timer = window.setInterval(() => {
+            getScanJobStatus()
+                .then(setScanJob)
+                .catch(() => {
+                    // Keep polling on transient dev reload hiccups.
+                });
+        }, 700);
+        return () => window.clearInterval(timer);
+    }, [scanJob?.status]);
+
+    // Refresh folder badges automatically right when a scan completes
+    useEffect(() => {
+        const currentStatus = scanJob?.status ?? null;
+        if (
+            prevScanStatusRef.current === "running" &&
+            currentStatus === "completed" &&
+            status?.connected
+        ) {
+            void loadLayer(currentPath, includeHidden);
+        }
+        prevScanStatusRef.current = currentStatus;
+    }, [scanJob?.status, status?.connected, currentPath, includeHidden, loadLayer]);
+
+    const handleStartEstimate = async (targetPath: string) => {
+        setError(null);
+        try {
+            const job = await startEstimate(targetPath, includeHidden);
+            setEstimateJob(job);
+        } catch (err: unknown) {
+            setError(
+                err instanceof Error
+                    ? err.message
+                    : "Could not start folder estimate.",
+            );
+        }
+    };
+
+    const handleCancelEstimate = async () => {
+        try {
+            const job = await cancelEstimate();
+            setEstimateJob(job);
+        } catch (err: unknown) {
+            setError(
+                err instanceof Error
+                    ? err.message
+                    : "Could not cancel estimate.",
+            );
+        }
+    };
+
+    const handleStartScan = async (targetPath: string) => {
+        if (targetPath === "") {
+            const rootEstimate =
+                estimateJob?.status === "completed" &&
+                estimateJob.result &&
+                estimateJob.result.rel_path === ""
+                    ? estimateJob.result
+                    : null;
+
+            if (!rootEstimate) {
+                setError(
+                    'Please run "Estimate Scan Time for All Folders" first before scanning the entire root.',
+                );
+                return;
+            }
+
+            const durationText = formatDuration(
+                rootEstimate.estimated_hash_seconds,
+            );
+            const sizeText = formatBytes(rootEstimate.total_bytes);
+            const filesText = rootEstimate.total_files.toLocaleString();
+
+            const firstConfirm = window.confirm(
+                `Scan the entire root?\n\n` +
+                    `• Files: ${filesText}\n` +
+                    `• Total size: ${sizeText}\n` +
+                    `• Estimated scan time: ${durationText} (@ ${rootEstimate.assumed_mb_per_sec} MB/s)\n\n` +
+                    `Continue?`,
+            );
+            if (!firstConfirm) {
+                return;
+            }
+
+            if (rootEstimate.estimated_hash_seconds > 600) {
+                const longConfirm = window.confirm(
+                    `WARNING: This will take a long time!\n\n` +
+                        `The estimated scan time for the entire root is ${durationText} (more than 10 minutes) for ${filesText} files (${sizeText}).\n\n` +
+                        `Consider scanning individual year folders first. Are you sure you want to start scanning the entire root now?`,
+                );
+                if (!longConfirm) {
+                    return;
+                }
+            }
+        }
+        setError(null);
+        try {
+            const job = await startFolderScan(targetPath, includeHidden);
+            setScanJob(job);
+        } catch (err: unknown) {
+            setError(
+                err instanceof Error
+                    ? err.message
+                    : "Could not start folder scan.",
+            );
+        }
+    };
+
+    const handleCancelScan = async () => {
+        try {
+            const job = await cancelFolderScan();
+            setScanJob(job);
+        } catch (err: unknown) {
+            setError(
+                err instanceof Error ? err.message : "Could not cancel scan.",
+            );
+        }
+    };
+
+    // Map estimated child stats by rel_path when the latest estimate matches currentPath
+    const estimateByRelPath = useMemo(() => {
+        const map = new Map<string, FolderEstimate>();
+        if (
+            estimateJob?.status === "completed" &&
+            estimateJob.result &&
+            estimateJob.result.rel_path === currentPath
+        ) {
+            for (const child of estimateJob.result.children) {
+                map.set(child.rel_path, child);
+            }
+        }
+        return map;
+    }, [estimateJob, currentPath]);
+
     const breadcrumbs = currentPath ? currentPath.split("/") : [];
+    const canScanFromUi = status?.source_type === "filesystem";
+    const isEstimateRunning = estimateJob?.status === "running";
+    const isScanRunning = scanJob?.status === "running";
 
     const selectedTargetHint =
         selectedFolder && status
-            ? status.source_type === "filesystem"
-                ? `${status.target.replace(/\/+$/, "")}/${selectedFolder.rel_path}`
-                : `${status.target.replace(/\/+$/, "")}/${selectedFolder.rel_path}`
+            ? `${status.target.replace(/\/+$/, "")}/${selectedFolder.rel_path}`
             : null;
+
+    const matchingEstimate =
+        estimateJob?.status === "completed" &&
+        estimateJob.result &&
+        estimateJob.result.rel_path === currentPath
+            ? estimateJob.result
+            : null;
+
+    const hasRootEstimate =
+        estimateJob?.status === "completed" &&
+        estimateJob.result !== null &&
+        estimateJob.result.rel_path === "";
+
+    const rootScanBlocked = currentPath === "" && !hasRootEstimate;
+    const isCurrentFolderScanned = Boolean(listing?.current_scan);
 
     return (
         <section>
@@ -109,9 +344,9 @@ function Browse() {
                     Browse
                 </h1>
                 <p style={{ marginTop: "8px", color: "#5f6368" }}>
-                    Verify connectivity to your configured photo source and
-                    inspect folders one layer at a time (read-only, no recursive
-                    hashing).
+                    Verify connectivity to your photo source, estimate folder
+                    counts and sizes without hashing, and run targeted read-only
+                    scans into the SQLite catalogue.
                 </p>
             </div>
 
@@ -122,7 +357,7 @@ function Browse() {
                     border: "1px solid #dfe1e5",
                     borderRadius: "10px",
                     padding: "24px",
-                    marginBottom: "24px",
+                    marginBottom: "20px",
                 }}
             >
                 <div
@@ -188,26 +423,12 @@ function Browse() {
                     <button
                         type="button"
                         onClick={() => void handleConnect()}
-                        disabled={connecting || status?.source_type === "wasm-demo"}
-                        style={{
-                            padding: "9px 16px",
-                            borderRadius: "7px",
-                            border: "1px solid #1a73e8",
-                            background:
-                                connecting || status?.source_type === "wasm-demo"
-                                    ? "#e8eaed"
-                                    : "#1a73e8",
-                            color:
-                                connecting || status?.source_type === "wasm-demo"
-                                    ? "#5f6368"
-                                    : "#ffffff",
-                            fontWeight: 600,
-                            fontSize: "14px",
-                            cursor:
-                                connecting || status?.source_type === "wasm-demo"
-                                    ? "not-allowed"
-                                    : "pointer",
-                        }}
+                        disabled={
+                            connecting || status?.source_type === "wasm-demo"
+                        }
+                        style={primaryButtonStyle(
+                            connecting || status?.source_type === "wasm-demo",
+                        )}
                     >
                         {connecting
                             ? "Connecting…"
@@ -273,31 +494,36 @@ function Browse() {
                     </dl>
                 )}
 
-                {status && !status.configured && status.source_type !== "wasm-demo" && (
-                    <div
-                        style={{
-                            marginTop: "20px",
-                            padding: "16px",
-                            borderRadius: "8px",
-                            background: "#f8f9fa",
-                            border: "1px solid #e8eaed",
-                            fontSize: "13px",
-                            color: "#3c4043",
-                        }}
-                    >
-                        <strong>How to configure a source via environment variables (.env or Docker):</strong>
-                        <pre
+                {status &&
+                    !status.configured &&
+                    status.source_type !== "wasm-demo" && (
+                        <div
                             style={{
-                                margin: "10px 0 0",
-                                padding: "12px",
-                                borderRadius: "6px",
-                                background: "#ffffff",
-                                border: "1px solid #dfe1e5",
-                                overflowX: "auto",
-                                fontSize: "12px",
+                                marginTop: "20px",
+                                padding: "16px",
+                                borderRadius: "8px",
+                                background: "#f8f9fa",
+                                border: "1px solid #e8eaed",
+                                fontSize: "13px",
+                                color: "#3c4043",
                             }}
                         >
-{`# Option 1: Mounted filesystem / NAS mount (recommended on Pi 4)
+                            <strong>
+                                How to configure a source via environment
+                                variables (.env or Docker):
+                            </strong>
+                            <pre
+                                style={{
+                                    margin: "10px 0 0",
+                                    padding: "12px",
+                                    borderRadius: "6px",
+                                    background: "#ffffff",
+                                    border: "1px solid #dfe1e5",
+                                    overflowX: "auto",
+                                    fontSize: "12px",
+                                }}
+                            >
+{`# Option 1: Mounted filesystem / NAS mount (recommended for scanning)
 BILDER_SOURCE_TYPE=filesystem
 BILDER_SOURCE_NAME=NAS Photo Archive
 BILDER_SOURCE_PATH=/mnt/nas/photo
@@ -309,10 +535,173 @@ BILDER_SMB_HOST=192.168.1.10
 BILDER_SMB_SHARE=photo
 BILDER_SMB_USERNAME=bilder_ro
 BILDER_SMB_PASSWORD=change-me`}
-                        </pre>
-                    </div>
-                )}
+                            </pre>
+                        </div>
+                    )}
             </section>
+
+            {/* Active / recent Scan Job banner */}
+            {scanJob && scanJob.status !== "idle" && (
+                <section
+                    style={{
+                        padding: "16px 20px",
+                        borderRadius: "10px",
+                        marginBottom: "20px",
+                        border:
+                            scanJob.status === "completed"
+                                ? "1px solid #a8dab5"
+                                : scanJob.status === "failed"
+                                  ? "1px solid #f28b82"
+                                  : "1px solid #aecbfa",
+                        background:
+                            scanJob.status === "completed"
+                                ? "#e6f4ea"
+                                : scanJob.status === "failed"
+                                  ? "#fce8e6"
+                                  : "#e8f0fe",
+                        color: "#202124",
+                        fontSize: "14px",
+                    }}
+                >
+                    <div
+                        style={{
+                            display: "flex",
+                            justifyContent: "space-between",
+                            alignItems: "center",
+                            gap: "12px",
+                            flexWrap: "wrap",
+                        }}
+                    >
+                        <div>
+                            <strong>
+                                {scanJob.status === "running"
+                                    ? `Scanning ${scanJob.rel_path || "Root"}…`
+                                    : scanJob.status === "completed"
+                                      ? `Scan completed (Session #${scanJob.scan_session_id ?? "?"})`
+                                      : scanJob.status === "cancelled"
+                                        ? "Scan cancelled (existing files kept intact)"
+                                        : "Scan failed"}
+                            </strong>
+                            <div
+                                style={{
+                                    marginTop: "4px",
+                                    fontSize: "13px",
+                                    color: "#3c4043",
+                                }}
+                            >
+                                {scanJob.files_processed.toLocaleString()} files
+                                hashed · {formatBytes(scanJob.bytes_hashed)}
+                                {scanJob.current_file
+                                    ? ` · current: ${scanJob.current_file}`
+                                    : ""}
+                                {scanJob.error ? ` · ${scanJob.error}` : ""}
+                            </div>
+                        </div>
+
+                        <div style={{ display: "flex", gap: "8px" }}>
+                            {isScanRunning && (
+                                <button
+                                    type="button"
+                                    onClick={() => void handleCancelScan()}
+                                    style={secondaryButtonStyle(false)}
+                                >
+                                    Cancel Scan
+                                </button>
+                            )}
+                            {scanJob.status === "completed" && onNavigate && (
+                                <>
+                                    <button
+                                        type="button"
+                                        onClick={() => onNavigate("overview")}
+                                        style={secondaryButtonStyle(false)}
+                                    >
+                                        View Overview
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => onNavigate("scans")}
+                                        style={secondaryButtonStyle(false)}
+                                    >
+                                        View Scans
+                                    </button>
+                                </>
+                            )}
+                        </div>
+                    </div>
+                </section>
+            )}
+
+            {/* Active Estimate progress banner */}
+            {estimateJob &&
+                (estimateJob.status === "running" ||
+                    estimateJob.status === "failed" ||
+                    estimateJob.status === "cancelled") && (
+                    <section
+                        style={{
+                            padding: "14px 20px",
+                            borderRadius: "10px",
+                            marginBottom: "20px",
+                            border:
+                                estimateJob.status === "failed"
+                                    ? "1px solid #f28b82"
+                                    : "1px solid #dfe1e5",
+                            background:
+                                estimateJob.status === "failed"
+                                    ? "#fce8e6"
+                                    : "#ffffff",
+                            fontSize: "14px",
+                        }}
+                    >
+                        <div
+                            style={{
+                                display: "flex",
+                                justifyContent: "space-between",
+                                alignItems: "center",
+                                gap: "12px",
+                                flexWrap: "wrap",
+                            }}
+                        >
+                            <div>
+                                <strong>
+                                    {estimateJob.status === "running"
+                                        ? "Estimating folders & sizes (metadata-only, no hashing)…"
+                                        : estimateJob.status === "cancelled"
+                                          ? "Folder estimate cancelled"
+                                          : "Folder estimate failed"}
+                                </strong>
+                                <div
+                                    style={{
+                                        marginTop: "4px",
+                                        fontSize: "13px",
+                                        color: "#5f6368",
+                                    }}
+                                >
+                                    {estimateJob.folders_visited.toLocaleString()}{" "}
+                                    folders ·{" "}
+                                    {estimateJob.files_counted.toLocaleString()}{" "}
+                                    files ·{" "}
+                                    {formatBytes(estimateJob.total_bytes)}
+                                    {estimateJob.current_folder
+                                        ? ` · inspecting: ${estimateJob.current_folder}`
+                                        : ""}
+                                    {estimateJob.error
+                                        ? ` · ${estimateJob.error}`
+                                        : ""}
+                                </div>
+                            </div>
+
+                            {isEstimateRunning && (
+                                <button
+                                    type="button"
+                                    onClick={() => void handleCancelEstimate()}
+                                    style={secondaryButtonStyle(false)}
+                                >
+                                    Cancel Estimate
+                                </button>
+                            )}
+                        </div>
+                    </section>
+                )}
 
             {error && (
                 <div
@@ -321,11 +710,11 @@ BILDER_SMB_PASSWORD=change-me`}
                         borderRadius: "8px",
                         background: "#fce8e6",
                         color: "#a50e0e",
-                        marginBottom: "24px",
+                        marginBottom: "20px",
                         fontSize: "14px",
                     }}
                 >
-                    <strong>Source error:</strong> {error}
+                    <strong>Error:</strong> {error}
                 </div>
             )}
 
@@ -339,6 +728,7 @@ BILDER_SMB_PASSWORD=change-me`}
                         padding: "24px",
                     }}
                 >
+                    {/* Breadcrumbs + Actions toolbar */}
                     <div
                         style={{
                             display: "flex",
@@ -361,7 +751,9 @@ BILDER_SMB_PASSWORD=change-me`}
                             <button
                                 type="button"
                                 onClick={() => void loadLayer("", includeHidden)}
-                                style={breadcrumbButtonStyle(currentPath === "")}
+                                style={breadcrumbButtonStyle(
+                                    currentPath === "",
+                                )}
                             >
                                 Root
                             </button>
@@ -402,13 +794,152 @@ BILDER_SMB_PASSWORD=change-me`}
                             })}
                         </div>
 
+                        <div
+                            style={{
+                                display: "flex",
+                                alignItems: "center",
+                                gap: "10px",
+                                flexWrap: "wrap",
+                            }}
+                        >
+                            <button
+                                type="button"
+                                onClick={() =>
+                                    void handleStartEstimate(currentPath)
+                                }
+                                disabled={isEstimateRunning}
+                                style={secondaryButtonStyle(isEstimateRunning)}
+                            >
+                                {isEstimateRunning
+                                    ? "Estimating…"
+                                    : currentPath === ""
+                                      ? "Estimate Scan Time for All Folders"
+                                      : "Estimate Scan Time"}
+                            </button>
+
+                            <button
+                                type="button"
+                                onClick={() =>
+                                    void handleStartScan(currentPath)
+                                }
+                                disabled={
+                                    !canScanFromUi ||
+                                    isScanRunning ||
+                                    rootScanBlocked
+                                }
+                                title={
+                                    !canScanFromUi
+                                        ? "Mount as filesystem source to scan from UI"
+                                        : rootScanBlocked
+                                          ? 'Run "Estimate Scan Time for All Folders" first before scanning the entire root'
+                                          : "Run read-only SHA-256 scan into SQLite"
+                                }
+                                style={secondaryButtonStyle(
+                                    !canScanFromUi ||
+                                        isScanRunning ||
+                                        rootScanBlocked,
+                                )}
+                            >
+                                {isScanRunning
+                                    ? "Scan Running…"
+                                    : currentPath === ""
+                                      ? isCurrentFolderScanned
+                                          ? "Rescan Entire Root"
+                                          : "Scan Entire Root"
+                                      : `${isCurrentFolderScanned ? "Rescan" : "Scan"} "${breadcrumbs[breadcrumbs.length - 1]}"`}
+                            </button>
+                        </div>
+                    </div>
+
+                    {/* Completed Estimate summary bar */}
+                    {matchingEstimate && (
+                        <div
+                            style={{
+                                display: "grid",
+                                gridTemplateColumns:
+                                    "repeat(auto-fit, minmax(150px, 1fr))",
+                                gap: "12px",
+                                padding: "14px 16px",
+                                borderRadius: "8px",
+                                background: "#f8f9fa",
+                                border: "1px solid #e8eaed",
+                                marginBottom: "16px",
+                                fontSize: "13px",
+                            }}
+                        >
+                            <div>
+                                <div style={{ color: "#5f6368" }}>
+                                    Total folders
+                                </div>
+                                <strong style={{ fontSize: "18px" }}>
+                                    {matchingEstimate.total_folders.toLocaleString()}
+                                </strong>
+                            </div>
+                            <div>
+                                <div style={{ color: "#5f6368" }}>
+                                    Total files
+                                </div>
+                                <strong style={{ fontSize: "18px" }}>
+                                    {matchingEstimate.total_files.toLocaleString()}
+                                </strong>
+                            </div>
+                            <div>
+                                <div style={{ color: "#5f6368" }}>
+                                    Total size
+                                </div>
+                                <strong style={{ fontSize: "18px" }}>
+                                    {formatBytes(matchingEstimate.total_bytes)}
+                                </strong>
+                            </div>
+                            <div>
+                                <div style={{ color: "#5f6368" }}>
+                                    Est. full scan (@{" "}
+                                    {matchingEstimate.assumed_mb_per_sec} MB/s)
+                                </div>
+                                <strong style={{ fontSize: "18px" }}>
+                                    {formatDuration(
+                                        matchingEstimate.estimated_hash_seconds,
+                                    )}
+                                </strong>
+                            </div>
+                            <div>
+                                <div style={{ color: "#5f6368" }}>
+                                    Estimate took
+                                </div>
+                                <strong style={{ fontSize: "18px" }}>
+                                    {(matchingEstimate.duration_ms / 1000).toFixed(
+                                        1,
+                                    )}
+                                    s
+                                </strong>
+                            </div>
+                        </div>
+                    )}
+
+                    {/* Sub-toolbar: counts + hidden toggle */}
+                    <div
+                        style={{
+                            display: "flex",
+                            justifyContent: "space-between",
+                            alignItems: "center",
+                            gap: "12px",
+                            flexWrap: "wrap",
+                            fontSize: "13px",
+                            color: "#5f6368",
+                            marginBottom: "16px",
+                        }}
+                    >
+                        <div>
+                            {loadingFolders
+                                ? "Loading folder layer…"
+                                : `${listing.folder_count} folder${listing.folder_count === 1 ? "" : "s"} · ${listing.file_count} immediate file${listing.file_count === 1 ? "" : "s"} at this layer`}
+                        </div>
+
                         <label
                             style={{
                                 display: "inline-flex",
                                 alignItems: "center",
                                 gap: "8px",
-                                fontSize: "13px",
-                                color: "#5f6368",
                                 cursor: "pointer",
                             }}
                         >
@@ -423,18 +954,6 @@ BILDER_SMB_PASSWORD=change-me`}
                             />
                             Show hidden/system entries ({listing.hidden_count})
                         </label>
-                    </div>
-
-                    <div
-                        style={{
-                            fontSize: "13px",
-                            color: "#5f6368",
-                            marginBottom: "16px",
-                        }}
-                    >
-                        {loadingFolders
-                            ? "Loading folder layer…"
-                            : `${listing.folder_count} folder${listing.folder_count === 1 ? "" : "s"} · ${listing.file_count} immediate file${listing.file_count === 1 ? "" : "s"} at this layer`}
                     </div>
 
                     {listing.folders.length === 0 ? (
@@ -455,13 +974,18 @@ BILDER_SMB_PASSWORD=change-me`}
                             style={{
                                 display: "grid",
                                 gridTemplateColumns:
-                                    "repeat(auto-fill, minmax(220px, 1fr))",
+                                    "repeat(auto-fill, minmax(235px, 1fr))",
                                 gap: "12px",
                             }}
                         >
                             {listing.folders.map((folder) => {
                                 const isSelected =
-                                    selectedFolder?.rel_path === folder.rel_path;
+                                    selectedFolder?.rel_path ===
+                                    folder.rel_path;
+                                const est = estimateByRelPath.get(
+                                    folder.rel_path,
+                                );
+                                const scanned = folder.last_scan ?? null;
                                 return (
                                     <div
                                         key={folder.rel_path}
@@ -477,10 +1001,14 @@ BILDER_SMB_PASSWORD=change-me`}
                                         style={{
                                             border: isSelected
                                                 ? "1px solid #1a73e8"
-                                                : "1px solid #dfe1e5",
+                                                : scanned
+                                                  ? "1px solid #a8dab5"
+                                                  : "1px solid #dfe1e5",
                                             background: isSelected
                                                 ? "#f0f6ff"
-                                                : "#ffffff",
+                                                : scanned
+                                                  ? "#f6fbf7"
+                                                  : "#ffffff",
                                             borderRadius: "8px",
                                             padding: "14px",
                                             cursor: "pointer",
@@ -493,27 +1021,93 @@ BILDER_SMB_PASSWORD=change-me`}
                                         <div>
                                             <div
                                                 style={{
-                                                    fontWeight: 600,
-                                                    fontSize: "14px",
-                                                    wordBreak: "break-word",
+                                                    display: "flex",
+                                                    justifyContent:
+                                                        "space-between",
+                                                    alignItems: "flex-start",
+                                                    gap: "8px",
                                                 }}
                                             >
-                                                📁 {folder.name}
-                                            </div>
-                                            {folder.modified_at && (
                                                 <div
                                                     style={{
-                                                        marginTop: "4px",
-                                                        fontSize: "12px",
-                                                        color: "#5f6368",
+                                                        fontWeight: 600,
+                                                        fontSize: "14px",
+                                                        wordBreak: "break-word",
                                                     }}
                                                 >
-                                                    Updated{" "}
-                                                    {folder.modified_at.slice(
-                                                        0,
-                                                        10,
-                                                    )}
+                                                    📁 {folder.name}
                                                 </div>
+                                                {scanned && (
+                                                    <Badge
+                                                        label="✓ SCANNED"
+                                                        background="#e6f4ea"
+                                                        color="#137333"
+                                                    />
+                                                )}
+                                            </div>
+                                            {scanned && (
+                                                <div
+                                                    style={{
+                                                        marginTop: "5px",
+                                                        fontSize: "12px",
+                                                        color: "#137333",
+                                                    }}
+                                                >
+                                                    {scanned.present_files.toLocaleString()}{" "}
+                                                    files cataloged
+                                                    {scanned.completed_at
+                                                        ? ` · ${scanned.completed_at.slice(0, 10)}`
+                                                        : ""}
+                                                </div>
+                                            )}
+                                            {est ? (
+                                                <div
+                                                    style={{
+                                                        marginTop: "6px",
+                                                        fontSize: "12px",
+                                                        color: "#3c4043",
+                                                        lineHeight: 1.5,
+                                                    }}
+                                                >
+                                                    <div>
+                                                        <strong>
+                                                            {formatBytes(
+                                                                est.total_bytes,
+                                                            )}
+                                                        </strong>{" "}
+                                                        ·{" "}
+                                                        {est.file_count.toLocaleString()}{" "}
+                                                        files
+                                                    </div>
+                                                    <div
+                                                        style={{
+                                                            color: "#5f6368",
+                                                        }}
+                                                    >
+                                                        {est.folder_count.toLocaleString()}{" "}
+                                                        subfolders · est.{" "}
+                                                        {formatDuration(
+                                                            est.estimated_hash_seconds,
+                                                        )}
+                                                    </div>
+                                                </div>
+                                            ) : (
+                                                !scanned &&
+                                                folder.modified_at && (
+                                                    <div
+                                                        style={{
+                                                            marginTop: "4px",
+                                                            fontSize: "12px",
+                                                            color: "#5f6368",
+                                                        }}
+                                                    >
+                                                        Updated{" "}
+                                                        {folder.modified_at.slice(
+                                                            0,
+                                                            10,
+                                                        )}
+                                                    </div>
+                                                )
                                             )}
                                         </div>
 
@@ -521,8 +1115,44 @@ BILDER_SMB_PASSWORD=change-me`}
                                             style={{
                                                 display: "flex",
                                                 justifyContent: "flex-end",
+                                                gap: "6px",
                                             }}
                                         >
+                                            {canScanFromUi && (
+                                                <button
+                                                    type="button"
+                                                    disabled={isScanRunning}
+                                                    onClick={(event) => {
+                                                        event.stopPropagation();
+                                                        void handleStartScan(
+                                                            folder.rel_path,
+                                                        );
+                                                    }}
+                                                    style={{
+                                                        padding: "5px 10px",
+                                                        borderRadius: "6px",
+                                                        border: scanned
+                                                            ? "1px solid #137333"
+                                                            : "1px solid #1a73e8",
+                                                        background:
+                                                            isScanRunning
+                                                                ? "#e8eaed"
+                                                                : "#ffffff",
+                                                        color: isScanRunning
+                                                            ? "#80868b"
+                                                            : scanned
+                                                              ? "#137333"
+                                                              : "#1a73e8",
+                                                        fontSize: "12px",
+                                                        fontWeight: 600,
+                                                        cursor: isScanRunning
+                                                            ? "not-allowed"
+                                                            : "pointer",
+                                                    }}
+                                                >
+                                                    {scanned ? "Rescan" : "Scan"}
+                                                </button>
+                                            )}
                                             <button
                                                 type="button"
                                                 onClick={(event) => {
@@ -564,16 +1194,46 @@ BILDER_SMB_PASSWORD=change-me`}
                         >
                             <div
                                 style={{
-                                    fontWeight: 600,
-                                    marginBottom: "6px",
+                                    display: "flex",
+                                    justifyContent: "space-between",
+                                    alignItems: "center",
+                                    gap: "12px",
+                                    flexWrap: "wrap",
+                                    marginBottom: "8px",
                                 }}
                             >
-                                Selected folder: <code>{selectedFolder.rel_path}</code>
+                                <div style={{ fontWeight: 600 }}>
+                                    Selected folder:{" "}
+                                    <code>{selectedFolder.rel_path}</code>
+                                </div>
+                                {canScanFromUi && (
+                                    <button
+                                        type="button"
+                                        disabled={isScanRunning}
+                                        onClick={() =>
+                                            void handleStartScan(
+                                                selectedFolder.rel_path,
+                                            )
+                                        }
+                                        style={primaryButtonStyle(
+                                            isScanRunning,
+                                        )}
+                                    >
+                                        {isScanRunning
+                                            ? "Scan Running…"
+                                            : `${selectedFolder.last_scan ? "Rescan" : "Scan"} "${selectedFolder.name}" into DB`}
+                                    </button>
+                                )}
                             </div>
-                            <div style={{ color: "#5f6368", marginBottom: "8px" }}>
-                                {status?.source_type === "filesystem"
-                                    ? "Run a targeted read-only scan of this folder via CLI:"
-                                    : "Target path inside SMB share (mount read-only to run the filesystem scanner CLI):"}
+                            <div
+                                style={{
+                                    color: "#5f6368",
+                                    marginBottom: "8px",
+                                }}
+                            >
+                                {canScanFromUi
+                                    ? "Or run the equivalent CLI command:"
+                                    : "Target path inside SMB share (mount read-only as filesystem source to scan):"}
                             </div>
                             <pre
                                 style={{
@@ -586,8 +1246,8 @@ BILDER_SMB_PASSWORD=change-me`}
                                     fontSize: "12px",
                                 }}
                             >
-                                {status?.source_type === "filesystem"
-                                    ? `bilder scan "${selectedTargetHint}" --database bilder.db --source-name "${status.name} (${selectedFolder.rel_path})"`
+                                {canScanFromUi
+                                    ? `bilder scan "${selectedTargetHint}" --database bilder.db --source-name "${status?.name ?? "Archive"} (${selectedFolder.rel_path})"`
                                     : selectedTargetHint}
                             </pre>
                         </div>
@@ -596,6 +1256,32 @@ BILDER_SMB_PASSWORD=change-me`}
             )}
         </section>
     );
+}
+
+function primaryButtonStyle(disabled: boolean) {
+    return {
+        padding: "8px 14px",
+        borderRadius: "7px",
+        border: disabled ? "1px solid #dadce0" : "1px solid #1a73e8",
+        background: disabled ? "#e8eaed" : "#1a73e8",
+        color: disabled ? "#5f6368" : "#ffffff",
+        fontWeight: 600,
+        fontSize: "13px",
+        cursor: disabled ? "not-allowed" : "pointer",
+    } as const;
+}
+
+function secondaryButtonStyle(disabled: boolean) {
+    return {
+        padding: "8px 14px",
+        borderRadius: "7px",
+        border: "1px solid #dadce0",
+        background: disabled ? "#f1f3f4" : "#ffffff",
+        color: disabled ? "#80868b" : "#202124",
+        fontWeight: 500,
+        fontSize: "13px",
+        cursor: disabled ? "not-allowed" : "pointer",
+    } as const;
 }
 
 function breadcrumbButtonStyle(active: boolean) {
