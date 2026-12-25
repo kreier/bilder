@@ -1,6 +1,12 @@
 import initSqlJs, { type Database } from "sql.js";
 import sqlWasmUrl from "sql.js/dist/sql-wasm.wasm?url";
-import type { LatestScan, Overview } from "./client";
+import type {
+  HealthInfo,
+  LatestScan,
+  Overview,
+  SourceStatus,
+  SystemInfo,
+} from "./client";
 
 let dbInstance: Database | null = null;
 let initPromise: Promise<Database> | null = null;
@@ -18,7 +24,6 @@ export async function getWasmDatabase(): Promise<Database> {
   }
 
   initPromise = (async () => {
-    // 1. Fetch WASM binary directly so we get explicit error reporting if it fails
     const wasmResponse = await fetch(sqlWasmUrl);
     if (!wasmResponse.ok) {
       throw new Error(
@@ -27,10 +32,8 @@ export async function getWasmDatabase(): Promise<Database> {
     }
     const wasmBinary = await wasmResponse.arrayBuffer();
 
-    // 2. Initialize SQL.js with the preloaded binary
     const SQL = await initSqlJs({ wasmBinary });
 
-    // 3. Fetch the database binary
     const baseUrl = import.meta.env.BASE_URL.endsWith("/")
       ? import.meta.env.BASE_URL
       : `${import.meta.env.BASE_URL}/`;
@@ -65,21 +68,7 @@ function getCount(db: Database, table: string): number {
   return 0;
 }
 
-/**
- * Executes queries against in-browser SQLite matching the FastAPI /api/overview endpoint.
- */
-export async function getWasmOverview(): Promise<Overview> {
-  const db = await getWasmDatabase();
-
-  const counts = {
-    sources: getCount(db, "source"),
-    scan_sessions: getCount(db, "scan_session"),
-    file_versions: getCount(db, "file_version"),
-    source_copies: getCount(db, "source_copy"),
-    file_observations: getCount(db, "file_observation"),
-  };
-
-  let latest_scan: LatestScan | null = null;
+function queryScans(db: Database, limit: number): LatestScan[] {
   try {
     const scanQuery = `
       SELECT
@@ -94,38 +83,93 @@ export async function getWasmOverview(): Promise<Overview> {
       JOIN source
           ON source.id = scan_session.source_id
       ORDER BY scan_session.id DESC
-      LIMIT 1
+      LIMIT ${limit}
     `;
 
     const scanResult = db.exec(scanQuery);
-    if (scanResult.length > 0 && scanResult[0].values.length > 0) {
-      const cols = scanResult[0].columns;
-      const row = scanResult[0].values[0];
-      const scanObj: Record<string, any> = {};
+    if (scanResult.length === 0) {
+      return [];
+    }
+
+    const cols = scanResult[0].columns;
+    return scanResult[0].values.map((row) => {
+      const scanObj: Record<string, unknown> = {};
       cols.forEach((col, idx) => {
         scanObj[col] = row[idx];
       });
-      latest_scan = scanObj as LatestScan;
-    }
+      return scanObj as unknown as LatestScan;
+    });
   } catch (err) {
-    console.warn("Could not retrieve latest scan session:", err);
+    console.warn("Could not retrieve scan sessions:", err);
+    return [];
   }
+}
+
+/**
+ * Executes queries against in-browser SQLite matching the FastAPI /api/overview endpoint.
+ */
+export async function getWasmOverview(): Promise<Overview> {
+  const db = await getWasmDatabase();
+
+  const counts = {
+    sources: getCount(db, "source"),
+    scan_sessions: getCount(db, "scan_session"),
+    file_versions: getCount(db, "file_version"),
+    source_copies: getCount(db, "source_copy"),
+    file_observations: getCount(db, "file_observation"),
+  };
+
+  const scans = queryScans(db, 1);
 
   return {
     database: "bilder.db (In-Browser SQLite WASM)",
     counts,
-    latest_scan,
+    latest_scan: scans[0] ?? null,
+  };
+}
+
+export async function getWasmScans(): Promise<{ scans: LatestScan[] }> {
+  const db = await getWasmDatabase();
+  return { scans: queryScans(db, 50) };
+}
+
+export async function getWasmSourceStatus(): Promise<SourceStatus> {
+  return {
+    configured: false,
+    source_type: "wasm-demo",
+    name: "Static Demo Mode",
+    target: "bilder.db (read-only browser snapshot)",
+    username: null,
+    credentials_configured: false,
+    read_only_mode: true,
+    connected: false,
+    message:
+      "Live NAS/SMB source connections are only available when running the self-hosted Bilder backend.",
+    checked_at: null,
+    latency_ms: null,
+  };
+}
+
+export async function getWasmSystemInfo(): Promise<SystemInfo> {
+  return {
+    application: "bilder",
+    version: "0.2.2",
+    database: "bilder.db (In-Browser SQLite WASM)",
+    base_path: import.meta.env.BASE_URL || "/bilder/",
+    static_ui_enabled: true,
+    source: await getWasmSourceStatus(),
   };
 }
 
 /**
  * Health check for the in-browser WASM engine.
  */
-export async function getWasmHealth(): Promise<{ status: string; application: string; mode: string }> {
+export async function getWasmHealth(): Promise<HealthInfo> {
   await getWasmDatabase();
   return {
     status: "ok",
     application: "bilder",
+    version: "0.2.2",
     mode: "in-browser-sqlite",
   };
 }

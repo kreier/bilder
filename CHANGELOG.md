@@ -4,6 +4,24 @@ All notable changes to Bilder are documented here.
 
 Bilder is in active early development. The changelog records development milestones, architectural freezes, and releases.
 
+## v0.2.2 — Read-Only Source Connection, Root Folder Explorer & Navigation Shell (2026-12-26)
+
+### Read-Only Source Connectors & API
+- Added extensible read-only source connector abstraction in [`src/bilder/sources.py`](src/bilder/sources.py) supporting both `filesystem` (local paths and OS-mounted NAS shares) and direct `smb` (DiskStation/CIFS via `smbprotocol` with `BILDER_SMB_*` env vars or a Linux CIFS credentials file).
+- Added `.env` loading via `python-dotenv` without exposing secrets in API responses or logs.
+- Added FastAPI endpoints in [`src/bilder/api/app.py`](src/bilder/api/app.py): `GET /api/source`, `POST /api/source/connect`, `GET /api/source/folders` (non-recursive, path-traversal-safe, filters NAS/OS system folders like `@eaDir` and `#recycle` by default), `GET /api/scans`, and `GET /api/system`.
+
+### Web UI Navigation & Browse Explorer
+- Wired all sidebar navigation links in [`frontend/src/layouts/AppLayout.tsx`](frontend/src/layouts/AppLayout.tsx) and [`frontend/src/App.tsx`](frontend/src/App.tsx) via hash routing (`#/overview`, `#/browse`, `#/search`, `#/timeline`, `#/collections`, `#/scans`, `#/database`, `#/diagnostics`, `#/system`).
+- Built the **Browse** page ([`frontend/src/pages/Browse.tsx`](frontend/src/pages/Browse.tsx)) with live source connection verification, root-layer folder browsing with breadcrumbs, hidden-entry toggle, and copyable targeted CLI scan hints.
+- Built live **Scans**, **Diagnostics**, and **System** views alongside clean roadmap placeholder tiles for **Search**, **Timeline**, **Collections**, and **Database** (Stage 2B).
+
+### Deployment & Testing
+- Updated [`.env.example`](.env.example) and [`docker-compose.example.yml`](docker-compose.example.yml) with sanitized `filesystem` and `smb` source configuration variables.
+- Added unit and API tests for both `filesystem` and mocked `smb` source connectors in [`tests/test_sources.py`](tests/test_sources.py) and [`tests/test_api.py`](tests/test_api.py).
+
+---
+
 ## v0.2.1 — Self-Hosted `/bilder` Serving & Docker Containerization (2026-12-26)
 
 ### Backend & Subpath Serving

@@ -7,7 +7,8 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException
+from dotenv import load_dotenv
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
@@ -15,6 +16,16 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from .. import __version__
 from ..database import connect, count_rows, initialize_database
+from ..sources import (
+    InvalidSourcePathError,
+    SourceConnector,
+    SourceError,
+    SourceStatus,
+    load_source_from_env,
+)
+
+
+load_dotenv(override=False)
 
 
 def normalize_base_path(base_path: str | None) -> str:
@@ -92,6 +103,7 @@ def create_app(
     *,
     base_path: str | None = None,
     static_dir: str | Path | None = None,
+    source_connector: SourceConnector | None = None,
 ) -> FastAPI:
     """Create and configure the Bilder FastAPI application."""
 
@@ -115,6 +127,13 @@ def create_app(
         )
     else:
         resolved_static_dir = resolve_default_static_dir()
+
+    connector = (
+        source_connector
+        if source_connector is not None
+        else load_source_from_env()
+    )
+    last_source_status: dict[str, SourceStatus | None] = {"value": None}
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -164,6 +183,7 @@ def create_app(
         return {
             "status": "ok",
             "application": "bilder",
+            "version": __version__,
         }
 
     @application.get("/api/overview")
@@ -216,6 +236,92 @@ def create_app(
 
         finally:
             connection.close()
+
+    @application.get("/api/scans")
+    def list_scans(limit: int = Query(default=50, ge=1, le=200)) -> dict[str, Any]:
+        """Return recent scan sessions from the SQLite catalogue."""
+
+        connection = connect(db_path)
+
+        try:
+            initialize_database(connection)
+
+            rows = connection.execute(
+                """
+                SELECT
+                    scan_session.id,
+                    scan_session.started_at,
+                    scan_session.completed_at,
+                    scan_session.status,
+                    scan_session.scan_root,
+                    scan_session.scanner_version,
+                    source.name AS source_name
+                FROM scan_session
+                JOIN source
+                    ON source.id = scan_session.source_id
+                ORDER BY scan_session.id DESC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+
+            return {
+                "scans": [dict(row) for row in rows],
+            }
+
+        finally:
+            connection.close()
+
+    @application.get("/api/source")
+    def source_status() -> dict[str, Any]:
+        """Return sanitized configuration and last verified status of the active source."""
+
+        status = last_source_status["value"] or connector.describe()
+        return status.to_dict()
+
+    @application.post("/api/source/connect")
+    def source_connect() -> dict[str, Any]:
+        """Actively test connectivity to the configured read-only source."""
+
+        status = connector.test_connection()
+        last_source_status["value"] = status
+        return status.to_dict()
+
+    @application.get("/api/source/folders")
+    def source_folders(
+        path: str = Query(default=""),
+        include_hidden: bool = Query(default=False),
+    ) -> dict[str, Any]:
+        """List folders at a single directory layer of the configured source."""
+
+        try:
+            listing = connector.list_layer(
+                path,
+                include_hidden=include_hidden,
+            )
+        except InvalidSourcePathError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except SourceError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+        return {
+            "source": (last_source_status["value"] or connector.describe()).to_dict(),
+            "listing": listing.to_dict(),
+        }
+
+    @application.get("/api/system")
+    def system_info() -> dict[str, Any]:
+        """Return sanitized runtime and configuration metadata."""
+
+        status = last_source_status["value"] or connector.describe()
+        return {
+            "application": "bilder",
+            "version": __version__,
+            "database": str(db_path),
+            "base_path": effective_base_path or "/",
+            "static_ui_enabled": resolved_static_dir is not None,
+            "source": status.to_dict(),
+        }
 
     if resolved_static_dir is not None:
         static_root = resolved_static_dir.resolve()

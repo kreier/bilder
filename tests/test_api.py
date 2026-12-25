@@ -2,7 +2,9 @@
 
 from fastapi.testclient import TestClient
 
+from bilder import __version__
 from bilder.api.app import create_app
+from bilder.sources import FilesystemSourceConnector
 
 
 def test_health_and_overview_on_empty_database(tmp_path):
@@ -12,7 +14,11 @@ def test_health_and_overview_on_empty_database(tmp_path):
     with TestClient(app) as client:
         health = client.get("/api/health")
         assert health.status_code == 200
-        assert health.json() == {"status": "ok", "application": "bilder"}
+        assert health.json() == {
+            "status": "ok",
+            "application": "bilder",
+            "version": __version__,
+        }
 
         overview = client.get("/api/overview")
         assert overview.status_code == 200
@@ -59,3 +65,53 @@ def test_base_path_prefix_and_static_serving(tmp_path):
         # Unknown API endpoints still return 404 (not index.html)
         missing_api = client.get("/bilder/api/does-not-exist")
         assert missing_api.status_code == 404
+
+
+def test_source_connect_folders_scans_and_system_endpoints(tmp_path):
+    db_path = tmp_path / "bilder.db"
+    photo_root = tmp_path / "nas_photos"
+    (photo_root / "2024" / "summer").mkdir(parents=True)
+    (photo_root / "2023").mkdir()
+    (photo_root / "@eaDir").mkdir()
+    (photo_root / "cover.jpg").write_bytes(b"img")
+
+    connector = FilesystemSourceConnector(name="Synthetic DS", root_path=photo_root)
+    app = create_app(
+        database_path=db_path,
+        base_path="/bilder",
+        static_dir=tmp_path / "none",
+        source_connector=connector,
+    )
+
+    with TestClient(app) as client:
+        initial = client.get("/bilder/api/source")
+        assert initial.status_code == 200
+        assert initial.json()["configured"] is True
+        assert initial.json()["connected"] is False
+
+        connected = client.post("/bilder/api/source/connect")
+        assert connected.status_code == 200
+        assert connected.json()["connected"] is True
+
+        folders = client.get("/bilder/api/source/folders")
+        assert folders.status_code == 200
+        listing = folders.json()["listing"]
+        assert [f["name"] for f in listing["folders"]] == ["2023", "2024"]
+        assert listing["file_count"] == 1
+        assert listing["hidden_count"] == 1
+
+        nested = client.get("/bilder/api/source/folders?path=2024")
+        assert nested.status_code == 200
+        assert [f["name"] for f in nested.json()["listing"]["folders"]] == ["summer"]
+
+        bad_path = client.get("/bilder/api/source/folders?path=../outside")
+        assert bad_path.status_code == 400
+
+        scans = client.get("/bilder/api/scans")
+        assert scans.status_code == 200
+        assert scans.json() == {"scans": []}
+
+        system = client.get("/bilder/api/system")
+        assert system.status_code == 200
+        assert system.json()["version"] == __version__
+        assert system.json()["source"]["connected"] is True

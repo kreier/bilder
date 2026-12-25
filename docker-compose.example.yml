@@ -7,6 +7,17 @@ services:
     environment:
       BILDER_DATABASE: /data/db/bilder.db
       BILDER_BASE_PATH: /bilder
+      BILDER_SOURCE_NAME: ${BILDER_SOURCE_NAME:-NAS Photo Archive}
+      BILDER_SOURCE_TYPE: ${BILDER_SOURCE_TYPE:-filesystem}
+      BILDER_SOURCE_PATH: ${BILDER_SOURCE_PATH:-/data/photos}
+      # Optional direct SMB settings (used when BILDER_SOURCE_TYPE=smb):
+      BILDER_SMB_HOST: ${BILDER_SMB_HOST:-}
+      BILDER_SMB_SHARE: ${BILDER_SMB_SHARE:-}
+      BILDER_SMB_SUBPATH: ${BILDER_SMB_SUBPATH:-}
+      BILDER_SMB_PORT: ${BILDER_SMB_PORT:-445}
+      BILDER_SMB_USERNAME: ${BILDER_SMB_USERNAME:-}
+      BILDER_SMB_PASSWORD: ${BILDER_SMB_PASSWORD:-}
+      BILDER_SMB_CREDENTIALS_FILE: ${BILDER_SMB_CREDENTIALS_FILE:-}
     volumes:
       # Store the SQLite database on local disk (never on an SMB/NFS share).
       - ${DB_HOST_PATH:-./data/db}:/data/db

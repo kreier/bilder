@@ -1,25 +1,47 @@
 import type { ReactNode } from "react";
 
+export type SectionId =
+    | "overview"
+    | "browse"
+    | "search"
+    | "timeline"
+    | "collections"
+    | "scans"
+    | "database"
+    | "diagnostics"
+    | "system";
+
+interface NavItem {
+    id: SectionId;
+    label: string;
+}
+
+const primaryNavigation: NavItem[] = [
+    { id: "overview", label: "Overview" },
+    { id: "browse", label: "Browse" },
+    { id: "search", label: "Search" },
+    { id: "timeline", label: "Timeline" },
+    { id: "collections", label: "Collections" },
+];
+
+const informationNavigation: NavItem[] = [
+    { id: "scans", label: "Scans" },
+    { id: "database", label: "Database" },
+    { id: "diagnostics", label: "Diagnostics" },
+    { id: "system", label: "System" },
+];
+
 interface AppLayoutProps {
+    activeSection: SectionId;
+    onNavigate: (section: SectionId) => void;
     children: ReactNode;
 }
 
-const primaryNavigation = [
-    "Overview",
-    "Browse",
-    "Search",
-    "Timeline",
-    "Collections",
-];
-
-const informationNavigation = [
-    "Scans",
-    "Database",
-    "Diagnostics",
-    "System",
-];
-
-function AppLayout({ children }: AppLayoutProps) {
+function AppLayout({
+    activeSection,
+    onNavigate,
+    children,
+}: AppLayoutProps) {
     return (
         <div
             style={{
@@ -50,11 +72,27 @@ function AppLayout({ children }: AppLayoutProps) {
                         padding: "0 12px",
                     }}
                 >
-                    bilder
+                    <a
+                        href="#/overview"
+                        onClick={(event) => {
+                            event.preventDefault();
+                            onNavigate("overview");
+                        }}
+                        style={{
+                            color: "inherit",
+                            textDecoration: "none",
+                        }}
+                    >
+                        bilder
+                    </a>
                 </div>
 
                 <nav>
-                    <NavigationSection items={primaryNavigation} />
+                    <NavigationSection
+                        items={primaryNavigation}
+                        activeSection={activeSection}
+                        onNavigate={onNavigate}
+                    />
 
                     <div
                         style={{
@@ -71,7 +109,11 @@ function AppLayout({ children }: AppLayoutProps) {
                         Information
                     </div>
 
-                    <NavigationSection items={informationNavigation} />
+                    <NavigationSection
+                        items={informationNavigation}
+                        activeSection={activeSection}
+                        onNavigate={onNavigate}
+                    />
                 </nav>
             </aside>
 
@@ -90,11 +132,15 @@ function AppLayout({ children }: AppLayoutProps) {
 }
 
 interface NavigationSectionProps {
-    items: string[];
+    items: NavItem[];
+    activeSection: SectionId;
+    onNavigate: (section: SectionId) => void;
 }
 
 function NavigationSection({
     items,
+    activeSection,
+    onNavigate,
 }: NavigationSectionProps) {
     return (
         <div
@@ -105,12 +151,16 @@ function NavigationSection({
             }}
         >
             {items.map((item) => {
-                const active = item === "Overview";
+                const active = item.id === activeSection;
 
                 return (
                     <a
-                        key={item}
-                        href="#"
+                        key={item.id}
+                        href={`#/${item.id}`}
+                        onClick={(event) => {
+                            event.preventDefault();
+                            onNavigate(item.id);
+                        }}
                         style={{
                             display: "block",
                             padding: "9px 12px",
@@ -119,12 +169,10 @@ function NavigationSection({
                             fontSize: "14px",
                             fontWeight: active ? 600 : 400,
                             color: active ? "#202124" : "#5f6368",
-                            background: active
-                                ? "#e8eaed"
-                                : "transparent",
+                            background: active ? "#e8eaed" : "transparent",
                         }}
                     >
-                        {item}
+                        {item.label}
                     </a>
                 );
             })}
