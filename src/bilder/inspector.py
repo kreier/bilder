@@ -22,6 +22,7 @@ from .catalog import (
     catalog_counts,
     compute_config_hash,
     has_phase2_schema,
+    has_phase3_schema,
 )
 
 
@@ -267,6 +268,10 @@ def get_dashboard(connection: sqlite3.Connection) -> dict[str, Any]:
             "hash_conflicts": hash_conflicts,
             "multi_file_photos": multi_file_photos,
             "multi_version_files": multi_version_files,
+            "photos_with_metadata": counts["metadata"]["photos_with_metadata"],
+            "photos_with_gps": counts["metadata"]["photos_with_gps"],
+            "metadata_conflicts": counts["metadata"]["photos_with_conflicts"],
+            "metadata_observations": counts["metadata"]["observations"],
         },
     }
 
@@ -281,13 +286,19 @@ def list_photos(
     *,
     status: str | None = None,
     search: str | None = None,
+    camera: str | None = None,
+    has_gps: bool | None = None,
+    has_conflicts: bool | None = None,
     limit: int = 100,
     offset: int = 0,
 ) -> dict[str, Any]:
-    """List logical Photos with file/derivation/conflict summaries."""
+    """List logical Photos with file/derivation/conflict and canonical metadata summaries."""
 
     if status is not None and status != "" and status not in VALID_PHOTO_STATUSES:
         raise InspectorValidationError(f"Invalid photo status filter: {status}")
+
+    phase3 = has_phase3_schema(connection)
+    meta_join = "LEFT JOIN photo_metadata pm ON pm.photo_id = p.id" if phase3 else ""
 
     where_clauses: list[str] = []
     params: list[Any] = []
@@ -296,25 +307,49 @@ def list_photos(
         where_clauses.append("p.status = ?")
         params.append(status)
 
+    if phase3:
+        if camera and camera.strip():
+            where_clauses.append("pm.camera_model = ?")
+            params.append(camera.strip())
+        if has_gps is True:
+            where_clauses.append("pm.has_gps = 1")
+        elif has_gps is False:
+            where_clauses.append("COALESCE(pm.has_gps, 0) = 0")
+        if has_conflicts is True:
+            where_clauses.append("pm.has_conflicts = 1")
+
     if search and search.strip():
         needle = search.strip()
         like = f"%{needle}%"
         numeric_id = _parse_numeric_id_query(needle)
+        meta_search = (
+            "OR COALESCE(pm.camera_make, '') LIKE ? "
+            "OR COALESCE(pm.camera_model, '') LIKE ? "
+            "OR COALESCE(pm.lens_model, '') LIKE ? "
+            "OR COALESCE(pm.title, '') LIKE ? "
+            "OR COALESCE(pm.description, '') LIKE ? "
+            "OR COALESCE(pm.keywords_json, '') LIKE ?"
+            if phase3
+            else ""
+        )
         if numeric_id is not None:
             where_clauses.append(
-                """(
+                f"""(
                     p.id = ?
                     OR EXISTS (
                         SELECT 1 FROM file f
                         WHERE f.photo_id = p.id
                           AND (f.rel_path LIKE ? OR f.filename LIKE ?)
                     )
+                    {meta_search}
                 )"""
             )
             params.extend([numeric_id, like, like])
+            if phase3:
+                params.extend([like, like, like, like, like, like])
         else:
             where_clauses.append(
-                """(
+                f"""(
                     EXISTS (
                         SELECT 1 FROM file f
                         LEFT JOIN file_version fv ON fv.file_id = f.id
@@ -325,17 +360,35 @@ def list_photos(
                               OR fv.sha256 LIKE ?
                           )
                     )
+                    {meta_search}
                 )"""
             )
             params.extend([like, like, like])
+            if phase3:
+                params.extend([like, like, like, like, like, like])
 
     where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
 
     total = int(
         connection.execute(
-            f"SELECT COUNT(*) AS count FROM photo p {where_sql}",
+            f"SELECT COUNT(*) AS count FROM photo p {meta_join} {where_sql}",
             params,
         ).fetchone()["count"]
+    )
+
+    meta_select = (
+        """,
+            pm.captured_at,
+            pm.width,
+            pm.height,
+            pm.camera_make,
+            pm.camera_model,
+            pm.title,
+            pm.rating,
+            COALESCE(pm.has_gps, 0) AS has_gps,
+            COALESCE(pm.has_conflicts, 0) AS has_metadata_conflicts"""
+        if phase3
+        else ""
     )
 
     rows = connection.execute(
@@ -364,13 +417,27 @@ def list_photos(
                 ORDER BY CASE WHEN f.state = 'present' THEN 0 ELSE 1 END, f.id ASC
                 LIMIT 1
             ) AS primary_filename
+            {meta_select}
         FROM photo p
+        {meta_join}
         {where_sql}
         ORDER BY p.id ASC
         LIMIT ? OFFSET ?
         """,
         [*params, limit, offset],
     ).fetchall()
+
+    available_cameras: list[str] = []
+    if phase3:
+        cam_rows = connection.execute(
+            """
+            SELECT DISTINCT camera_model
+            FROM photo_metadata
+            WHERE camera_model IS NOT NULL AND camera_model != ''
+            ORDER BY camera_model ASC
+            """
+        ).fetchall()
+        available_cameras = [str(cr["camera_model"]) for cr in cam_rows]
 
     # Determine per-photo hash conflicts & duplicate hashes cleanly in one query
     photo_ids = [int(r["id"]) for r in rows]
@@ -415,6 +482,15 @@ def list_photos(
             "primary_filename": r["primary_filename"],
             "has_duplicates": int(r["id"]) in duplicate_photos,
             "has_hash_conflict": int(r["id"]) in conflict_photos,
+            "captured_at": r["captured_at"] if phase3 else None,
+            "width": r["width"] if phase3 else None,
+            "height": r["height"] if phase3 else None,
+            "camera_make": r["camera_make"] if phase3 else None,
+            "camera_model": r["camera_model"] if phase3 else None,
+            "title": r["title"] if phase3 else None,
+            "rating": r["rating"] if phase3 else None,
+            "has_gps": bool(r["has_gps"]) if phase3 else False,
+            "has_metadata_conflicts": bool(r["has_metadata_conflicts"]) if phase3 else False,
         }
         for r in rows
     ]
@@ -423,6 +499,7 @@ def list_photos(
         "total": total,
         "limit": limit,
         "offset": offset,
+        "available_cameras": available_cameras,
         "photos": photos,
     }
 
@@ -757,6 +834,91 @@ def get_photo_detail(
             f"Hash conflict flagged: shares SHA-256 content with distinct Photo(s) {', '.join(f'#{cid}' for cid in conflict_ids)} (not auto-merged)."
         )
 
+    canonical_metadata: dict[str, Any] | None = None
+    metadata_observations: list[dict[str, Any]] = []
+    if has_phase3_schema(connection):
+        pm_row = connection.execute(
+            "SELECT * FROM photo_metadata WHERE photo_id = ?",
+            (photo_id,),
+        ).fetchone()
+        if pm_row is not None:
+            canonical_metadata = {
+                "photo_id": int(pm_row["photo_id"]),
+                "captured_at": pm_row["captured_at"],
+                "width": pm_row["width"],
+                "height": pm_row["height"],
+                "orientation": pm_row["orientation"],
+                "camera_make": pm_row["camera_make"],
+                "camera_model": pm_row["camera_model"],
+                "lens_model": pm_row["lens_model"],
+                "focal_length_mm": pm_row["focal_length_mm"],
+                "aperture_fnumber": pm_row["aperture_fnumber"],
+                "exposure_time": pm_row["exposure_time"],
+                "iso": pm_row["iso"],
+                "gps_latitude": pm_row["gps_latitude"],
+                "gps_longitude": pm_row["gps_longitude"],
+                "gps_altitude_m": pm_row["gps_altitude_m"],
+                "title": pm_row["title"],
+                "description": pm_row["description"],
+                "rating": pm_row["rating"],
+                "keywords": _parse_json(pm_row["keywords_json"]),
+                "has_gps": bool(pm_row["has_gps"]),
+                "has_conflicts": bool(pm_row["has_conflicts"]),
+                "provenance": _parse_json(pm_row["provenance_json"]) or {},
+                "reconciled_at": pm_row["reconciled_at"],
+            }
+
+        obs_rows = connection.execute(
+            """
+            SELECT
+                id,
+                photo_id,
+                file_id,
+                file_version_id,
+                scan_run_id,
+                source_type,
+                field_name,
+                value_text,
+                value_json,
+                confidence,
+                extractor_version,
+                evidence_json,
+                observed_at,
+                superseded_at
+            FROM metadata_observation
+            WHERE photo_id = ?
+            ORDER BY field_name ASC, superseded_at IS NOT NULL ASC, observed_at DESC, id DESC
+            """,
+            (photo_id,),
+        ).fetchall()
+        metadata_observations = [
+            {
+                "id": int(orow["id"]),
+                "photo_id": int(orow["photo_id"]),
+                "file_id": int(orow["file_id"]) if orow["file_id"] is not None else None,
+                "file_version_id": (
+                    int(orow["file_version_id"])
+                    if orow["file_version_id"] is not None
+                    else None
+                ),
+                "scan_run_id": (
+                    int(orow["scan_run_id"])
+                    if orow["scan_run_id"] is not None
+                    else None
+                ),
+                "source_type": orow["source_type"],
+                "field_name": orow["field_name"],
+                "value_text": orow["value_text"],
+                "value_json": _parse_json(orow["value_json"]),
+                "confidence": float(orow["confidence"]),
+                "extractor_version": orow["extractor_version"],
+                "evidence": _parse_json(orow["evidence_json"]),
+                "observed_at": orow["observed_at"],
+                "superseded_at": orow["superseded_at"],
+            }
+            for orow in obs_rows
+        ]
+
     return {
         "photo": {
             "id": int(photo_row["id"]),
@@ -765,6 +927,8 @@ def get_photo_detail(
             "updated_at": photo_row["updated_at"],
         },
         "summary_notes": summary_notes,
+        "canonical_metadata": canonical_metadata,
+        "metadata_observations": metadata_observations,
         "files": files,
         "derivations": {
             "sources": [_fmt_deriv(r) for r in source_rows],
@@ -1307,6 +1471,41 @@ def get_file_version_detail(
         (version_id, int(row["file_id"])),
     ).fetchall()
 
+    fv_metadata_observations: list[dict[str, Any]] = []
+    if has_phase3_schema(connection):
+        fv_obs_rows = connection.execute(
+            """
+            SELECT
+                id,
+                source_type,
+                field_name,
+                value_text,
+                confidence,
+                extractor_version,
+                evidence_json,
+                observed_at,
+                superseded_at
+            FROM metadata_observation
+            WHERE file_version_id = ?
+            ORDER BY field_name ASC, id ASC
+            """,
+            (version_id,),
+        ).fetchall()
+        fv_metadata_observations = [
+            {
+                "id": int(orow["id"]),
+                "source_type": orow["source_type"],
+                "field_name": orow["field_name"],
+                "value_text": orow["value_text"],
+                "confidence": float(orow["confidence"]),
+                "extractor_version": orow["extractor_version"],
+                "evidence": _parse_json(orow["evidence_json"]),
+                "observed_at": orow["observed_at"],
+                "superseded_at": orow["superseded_at"],
+            }
+            for orow in fv_obs_rows
+        ]
+
     return {
         "file_version": {
             "id": int(row["id"]),
@@ -1357,6 +1556,7 @@ def get_file_version_detail(
             }
             for r in file_history_rows
         ],
+        "metadata_observations": fv_metadata_observations,
         "events": [_row_to_event(er) for er in event_rows],
     }
 

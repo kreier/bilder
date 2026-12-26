@@ -342,6 +342,7 @@ function FileVersionDetail({
         distinct_photo_count,
         same_sha256_versions,
         file_version_history,
+        metadata_observations = [],
         events,
     } = data;
 
@@ -589,6 +590,67 @@ function FileVersionDetail({
                                 </span>
                             </div>
                         ))}
+                    </div>
+                </section>
+            )}
+
+            {metadata_observations.length > 0 && (
+                <section>
+                    <h3 style={{ margin: "0 0 10px", fontSize: "16px" }}>
+                        Extracted Metadata Observations (
+                        {metadata_observations.length})
+                    </h3>
+                    <div style={tableCardStyle}>
+                        <table style={tableStyle}>
+                            <thead>
+                                <tr>
+                                    <th style={thStyle}>Field</th>
+                                    <th style={thStyle}>Source</th>
+                                    <th style={thStyle}>Value</th>
+                                    <th style={thStyle}>Confidence</th>
+                                    <th style={thStyle}>Evidence</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {metadata_observations.map((obs) => (
+                                    <tr key={obs.id}>
+                                        <td style={{ ...tdStyle, ...monoStyle }}>
+                                            {obs.field_name}
+                                        </td>
+                                        <td style={tdStyle}>
+                                            <StatusBadge value={obs.source_type} />
+                                        </td>
+                                        <td
+                                            style={{
+                                                ...tdStyle,
+                                                ...monoStyle,
+                                                overflowWrap: "anywhere",
+                                            }}
+                                        >
+                                            {obs.value_text}
+                                        </td>
+                                        <td style={tdStyle}>
+                                            {obs.confidence.toFixed(2)}
+                                        </td>
+                                        <td
+                                            style={{
+                                                ...tdStyle,
+                                                ...monoStyle,
+                                                fontSize: "11.5px",
+                                                color: "#64748b",
+                                                overflowWrap: "anywhere",
+                                            }}
+                                        >
+                                            {obs.evidence
+                                                ? typeof obs.evidence === "string"
+                                                    ? obs.evidence
+                                                    : JSON.stringify(obs.evidence)
+                                                : "—"}
+                                        </td>
+                                    </tr>
+                                ))}
+                            </tbody>
+                        </table>
                     </div>
                 </section>
             )}

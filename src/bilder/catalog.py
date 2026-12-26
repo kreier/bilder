@@ -32,12 +32,20 @@ PHASE2_TABLES = (
     "scan_event",
 )
 
+PHASE3_TABLES = (
+    "metadata_observation",
+    "photo_metadata",
+)
+
 VALID_PHOTO_STATUSES = frozenset({"active", "missing", "quarantined"})
 VALID_FILE_STATES = frozenset({"present", "missing", "excluded"})
 VALID_SCAN_RUN_STATUSES = frozenset(
     {"running", "completed", "failed", "cancelled", "partial"}
 )
 VALID_FINDING_STATES = frozenset({"current", "missing", "classified"})
+VALID_METADATA_SOURCES = frozenset(
+    {"manual", "xmp", "exif", "external", "filesystem", "inferred"}
+)
 
 
 PHASE2_SCHEMA = """
@@ -160,7 +168,63 @@ CREATE TABLE IF NOT EXISTS scan_event (
     FOREIGN KEY (scan_run_id) REFERENCES scan_run(id) ON DELETE RESTRICT
 );
 
--- Indexes for efficient Inspector and Scanner navigation
+-- 9. MetadataObservation (immutable metadata facts with provenance — ADR 0002)
+CREATE TABLE IF NOT EXISTS metadata_observation (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    photo_id            INTEGER NOT NULL,
+    file_id             INTEGER,
+    file_version_id     INTEGER,
+    scan_run_id         INTEGER,
+    source_type         TEXT NOT NULL,
+    field_name          TEXT NOT NULL,
+    value_text          TEXT NOT NULL,
+    value_json          TEXT,
+    confidence          REAL NOT NULL DEFAULT 1.0,
+    extractor_version   TEXT NOT NULL,
+    evidence_json       TEXT,
+    observed_at         TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    superseded_at       TEXT,
+
+    FOREIGN KEY (photo_id) REFERENCES photo(id) ON DELETE RESTRICT,
+    FOREIGN KEY (file_id) REFERENCES file(id) ON DELETE RESTRICT,
+    FOREIGN KEY (file_version_id) REFERENCES file_version(id) ON DELETE RESTRICT,
+    FOREIGN KEY (scan_run_id) REFERENCES scan_run(id) ON DELETE RESTRICT,
+    CHECK (source_type IN ('manual', 'xmp', 'exif', 'external', 'filesystem', 'inferred')),
+    CHECK (confidence >= 0.0 AND confidence <= 1.0)
+);
+
+-- 10. PhotoMetadata (materialized canonical metadata & provenance per Photo — ADR 0002)
+CREATE TABLE IF NOT EXISTS photo_metadata (
+    photo_id            INTEGER PRIMARY KEY,
+    captured_at         TEXT,
+    width               INTEGER,
+    height              INTEGER,
+    orientation         INTEGER,
+    camera_make         TEXT,
+    camera_model        TEXT,
+    lens_model          TEXT,
+    focal_length_mm     REAL,
+    aperture_fnumber    REAL,
+    exposure_time       TEXT,
+    iso                 INTEGER,
+    gps_latitude        REAL,
+    gps_longitude       REAL,
+    gps_altitude_m      REAL,
+    title               TEXT,
+    description         TEXT,
+    rating              INTEGER,
+    keywords_json       TEXT,
+    has_gps             INTEGER NOT NULL DEFAULT 0,
+    has_conflicts       INTEGER NOT NULL DEFAULT 0,
+    provenance_json     TEXT,
+    reconciled_at       TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    FOREIGN KEY (photo_id) REFERENCES photo(id) ON DELETE RESTRICT,
+    CHECK (has_gps IN (0, 1)),
+    CHECK (has_conflicts IN (0, 1))
+);
+
+-- Indexes for efficient Inspector, Scanner, and Metadata navigation
 CREATE INDEX IF NOT EXISTS idx_file_photo ON file(photo_id);
 CREATE INDEX IF NOT EXISTS idx_file_root ON file(scan_root_id);
 CREATE INDEX IF NOT EXISTS idx_file_version_file ON file_version(file_id);
@@ -172,6 +236,12 @@ CREATE INDEX IF NOT EXISTS idx_finding_root ON finding(scan_root_id);
 CREATE INDEX IF NOT EXISTS idx_finding_run ON finding(scan_run_id);
 CREATE INDEX IF NOT EXISTS idx_scan_event_run ON scan_event(scan_run_id);
 CREATE INDEX IF NOT EXISTS idx_scan_event_type ON scan_event(event_type);
+CREATE INDEX IF NOT EXISTS idx_metadata_obs_photo ON metadata_observation(photo_id);
+CREATE INDEX IF NOT EXISTS idx_metadata_obs_file_version ON metadata_observation(file_version_id);
+CREATE INDEX IF NOT EXISTS idx_metadata_obs_field ON metadata_observation(field_name);
+CREATE INDEX IF NOT EXISTS idx_metadata_obs_source ON metadata_observation(source_type);
+CREATE INDEX IF NOT EXISTS idx_photo_metadata_captured ON photo_metadata(captured_at);
+CREATE INDEX IF NOT EXISTS idx_photo_metadata_camera ON photo_metadata(camera_make, camera_model);
 """
 
 
@@ -235,6 +305,20 @@ def has_phase2_schema(connection: sqlite3.Connection) -> bool:
     ).fetchall()
     existing = {row["name"] for row in rows}
     return all(table in existing for table in PHASE2_TABLES)
+
+
+def has_phase3_schema(connection: sqlite3.Connection) -> bool:
+    """Return True if all Phase 2 and Phase 3 metadata tables exist."""
+
+    rows = connection.execute(
+        """
+        SELECT name
+        FROM sqlite_master
+        WHERE type = 'table'
+        """
+    ).fetchall()
+    existing = {row["name"] for row in rows}
+    return all(table in existing for table in (*PHASE2_TABLES, *PHASE3_TABLES))
 
 
 def create_scan_root(
@@ -705,8 +789,79 @@ def record_scan_event(
     return int(cursor.lastrowid)
 
 
+def record_metadata_observation(
+    connection: sqlite3.Connection,
+    *,
+    photo_id: int,
+    source_type: str,
+    field_name: str,
+    value_text: str,
+    extractor_version: str,
+    file_id: int | None = None,
+    file_version_id: int | None = None,
+    scan_run_id: int | None = None,
+    value_json: Any = None,
+    confidence: float = 1.0,
+    evidence: dict[str, Any] | None = None,
+    observed_at: str | None = None,
+    superseded_at: str | None = None,
+    commit: bool = True,
+) -> int:
+    """Insert an immutable MetadataObservation record (ADR 0002)."""
+
+    if source_type not in VALID_METADATA_SOURCES:
+        raise ValueError(f"Invalid metadata source_type: {source_type}")
+    if not (0.0 <= confidence <= 1.0):
+        raise ValueError(f"Invalid confidence (must be 0.0..1.0): {confidence}")
+
+    serialized_value_json = (
+        json.dumps(value_json, sort_keys=True)
+        if value_json is not None and not isinstance(value_json, str)
+        else value_json
+    )
+
+    cursor = connection.execute(
+        """
+        INSERT INTO metadata_observation (
+            photo_id,
+            file_id,
+            file_version_id,
+            scan_run_id,
+            source_type,
+            field_name,
+            value_text,
+            value_json,
+            confidence,
+            extractor_version,
+            evidence_json,
+            observed_at,
+            superseded_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            photo_id,
+            file_id,
+            file_version_id,
+            scan_run_id,
+            source_type,
+            field_name,
+            value_text,
+            serialized_value_json,
+            float(confidence),
+            extractor_version,
+            _serialize_optional_json(evidence),
+            observed_at or utc_now(),
+            superseded_at,
+        ),
+    )
+    if commit:
+        connection.commit()
+    return int(cursor.lastrowid)
+
+
 def catalog_counts(connection: sqlite3.Connection) -> dict[str, Any]:
-    """Return structured aggregate counts for the Phase 2B Dashboard."""
+    """Return structured aggregate counts for the Phase 2B/3 Dashboard."""
 
     def grouped(table: str, column: str) -> dict[str, int]:
         rows = connection.execute(
@@ -724,6 +879,28 @@ def catalog_counts(connection: sqlite3.Connection) -> dict[str, Any]:
     files_by_state = grouped("file", "state")
     findings_by_state = grouped("finding", "state")
     runs_by_status = grouped("scan_run", "status")
+
+    metadata_summary = {
+        "observations": 0,
+        "photos_with_metadata": 0,
+        "photos_with_gps": 0,
+        "photos_with_conflicts": 0,
+    }
+    if has_phase3_schema(connection):
+        metadata_summary = {
+            "observations": total("metadata_observation"),
+            "photos_with_metadata": total("photo_metadata"),
+            "photos_with_gps": int(
+                connection.execute(
+                    "SELECT COUNT(*) AS count FROM photo_metadata WHERE has_gps = 1"
+                ).fetchone()["count"]
+            ),
+            "photos_with_conflicts": int(
+                connection.execute(
+                    "SELECT COUNT(*) AS count FROM photo_metadata WHERE has_conflicts = 1"
+                ).fetchone()["count"]
+            ),
+        }
 
     return {
         "photos": {
@@ -756,4 +933,5 @@ def catalog_counts(connection: sqlite3.Connection) -> dict[str, Any]:
             "partial": runs_by_status.get("partial", 0),
         },
         "scan_events": total("scan_event"),
+        "metadata": metadata_summary,
     }

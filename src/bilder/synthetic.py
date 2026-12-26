@@ -24,10 +24,12 @@ from .catalog import (
     finish_scan_run,
     initialize_catalog,
     move_file,
+    record_metadata_observation,
     record_scan_event,
     update_file_state,
     update_photo_status,
 )
+from .metadata import reconcile_photo_metadata
 
 
 SYNTHETIC_SCANNER_VERSION = "0.3.0-synthetic"
@@ -872,6 +874,119 @@ def generate_synthetic_catalog(
             "photo_id": s10_photo,
             "file_id": s10_file,
         }
+
+        # ------------------------------------------------------------------
+        # Phase 3 Metadata Observations (EXIF, XMP, filesystem, manual override, conflict)
+        # ------------------------------------------------------------------
+        # Scenario 1: Rich EXIF + GPS + filesystem fallback + manual title override
+        for field_name, val_text, val_json, tag in [
+            ("captured_at", "2024-05-12T14:22:00+02:00", "2024-05-12T14:22:00+02:00", "DateTimeOriginal"),
+            ("camera_make", "Nikon", "Nikon", "Make"),
+            ("camera_model", "Nikon Z6 II", "Nikon Z6 II", "Model"),
+            ("lens_model", "NIKKOR Z 24-70mm f/4 S", "NIKKOR Z 24-70mm f/4 S", "LensModel"),
+            ("focal_length_mm", "35.0", 35.0, "FocalLength"),
+            ("aperture_fnumber", "4.0", 4.0, "FNumber"),
+            ("exposure_time", "1/500", "1/500", "ExposureTime"),
+            ("iso", "200", 200, "ISOSpeedRatings"),
+            ("width", "6048", 6048, "PixelXDimension"),
+            ("height", "4024", 4024, "PixelYDimension"),
+            ("gps_latitude", "48.135125", 48.135125, "GPSLatitude"),
+            ("gps_longitude", "11.581981", 11.581981, "GPSLongitude"),
+        ]:
+            record_metadata_observation(
+                connection,
+                photo_id=s1_photo,
+                file_id=s1_file,
+                file_version_id=s1_ver,
+                scan_run_id=run1_id,
+                source_type="exif",
+                field_name=field_name,
+                value_text=val_text,
+                value_json=val_json,
+                extractor_version="bilder-metadata/synthetic",
+                evidence={"tag": tag, "scenario": 1},
+                observed_at="2026-09-11T09:00:01+00:00",
+                commit=False,
+            )
+        record_metadata_observation(
+            connection,
+            photo_id=s1_photo,
+            file_id=s1_file,
+            file_version_id=s1_ver,
+            scan_run_id=run1_id,
+            source_type="filesystem",
+            field_name="captured_at",
+            value_text="2024-05-12T14:22:00+00:00",
+            value_json="2024-05-12T14:22:00+00:00",
+            confidence=0.5,
+            extractor_version="bilder-metadata/synthetic",
+            evidence={"attribute": "filesystem_mtime"},
+            observed_at="2026-09-11T09:00:01+00:00",
+            commit=False,
+        )
+        record_metadata_observation(
+            connection,
+            photo_id=s1_photo,
+            source_type="manual",
+            field_name="title",
+            value_text="Spring Walk (Synthetic Sample)",
+            value_json="Spring Walk (Synthetic Sample)",
+            confidence=1.0,
+            extractor_version="manual",
+            evidence={"actor": "manual", "note": "Synthetic manual title demonstration"},
+            observed_at="2026-09-11T10:00:00+00:00",
+            commit=False,
+        )
+        reconcile_photo_metadata(connection, s1_photo, commit=False)
+
+        # Scenario 4: Competing EXIF vs XMP capture timestamps (conflict preserved, XMP wins)
+        record_metadata_observation(
+            connection,
+            photo_id=s4_photo,
+            file_id=s4_file,
+            file_version_id=s4_ver_1,
+            scan_run_id=run1_id,
+            source_type="exif",
+            field_name="captured_at",
+            value_text="2024-08-01T08:00:00",
+            value_json="2024-08-01T08:00:00",
+            extractor_version="bilder-metadata/synthetic",
+            evidence={"tag": "DateTimeOriginal", "scenario": 4},
+            observed_at="2026-09-11T09:00:04+00:00",
+            commit=False,
+        )
+        record_metadata_observation(
+            connection,
+            photo_id=s4_photo,
+            file_id=s4_file,
+            file_version_id=s4_ver_2,
+            scan_run_id=run2_id,
+            source_type="xmp",
+            field_name="captured_at",
+            value_text="2024-08-01T09:00:00+02:00",
+            value_json="2024-08-01T09:00:00+02:00",
+            extractor_version="bilder-metadata/synthetic",
+            evidence={"property": "xmp:CreateDate", "scenario": 4},
+            observed_at="2026-09-12T09:00:04+00:00",
+            commit=False,
+        )
+        record_metadata_observation(
+            connection,
+            photo_id=s4_photo,
+            file_id=s4_file,
+            file_version_id=s4_ver_2,
+            scan_run_id=run2_id,
+            source_type="xmp",
+            field_name="rating",
+            value_text="5",
+            value_json=5,
+            extractor_version="bilder-metadata/synthetic",
+            evidence={"property": "xmp:Rating", "scenario": 4},
+            observed_at="2026-09-12T09:00:04+00:00",
+            commit=False,
+        )
+        reconcile_photo_metadata(connection, s4_photo, commit=False)
+        connection.commit()
 
         return ids
 

@@ -21,6 +21,12 @@ from ..catalog import catalog_counts, connect_catalog, initialize_catalog
 from ..database import connect, initialize_database
 from ..inspector import is_phase2_database
 from ..jobs import BackgroundJobManager, JobConflictError
+from ..metadata import (
+    MetadataNotFoundError,
+    MetadataValidationError,
+    clear_manual_metadata,
+    set_manual_metadata,
+)
 from .inspector import create_inspector_router
 from ..sources import (
     FilesystemSourceConnector,
@@ -50,6 +56,12 @@ class StartScanRequest(BaseModel):
 
 class UpdateTriggerRequest(BaseModel):
     target_version: str | None = None
+
+
+class ManualMetadataRequest(BaseModel):
+    field_name: str
+    value: str
+    note: str | None = None
 
 
 load_dotenv(override=False)
@@ -271,6 +283,9 @@ def create_app(
                 "scan_roots": p2["scan_roots"],
                 "scan_runs": p2["scan_runs"]["total"],
                 "scan_events": p2["scan_events"],
+                "metadata_observations": p2["metadata"]["observations"],
+                "photos_with_metadata": p2["metadata"]["photos_with_metadata"],
+                "photos_with_gps": p2["metadata"]["photos_with_gps"],
                 # Compatibility aliases for existing clients
                 "sources": p2["scan_roots"],
                 "scan_sessions": p2["scan_runs"]["total"],
@@ -536,6 +551,52 @@ def create_app(
         """Cancel an in-flight folder scan safely without marking missing files."""
 
         return jobs.cancel_scan()
+
+    @application.put("/api/photos/{photo_id}/metadata")
+    def update_photo_metadata(
+        photo_id: int,
+        payload: ManualMetadataRequest,
+    ) -> dict[str, Any]:
+        """Record a reversible manual/catalog metadata override on a Photo."""
+
+        connection = connect_catalog(resolved_catalog_db)
+        try:
+            initialize_catalog(connection)
+            return set_manual_metadata(
+                connection,
+                photo_id=photo_id,
+                field_name=payload.field_name,
+                value=payload.value,
+                note=payload.note,
+            )
+        except MetadataNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except MetadataValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        finally:
+            connection.close()
+
+    @application.delete("/api/photos/{photo_id}/metadata/{field_name}")
+    def revert_photo_metadata(
+        photo_id: int,
+        field_name: str,
+    ) -> dict[str, Any]:
+        """Revert manual metadata override(s) for field_name, restoring extracted metadata."""
+
+        connection = connect_catalog(resolved_catalog_db)
+        try:
+            initialize_catalog(connection)
+            return clear_manual_metadata(
+                connection,
+                photo_id=photo_id,
+                field_name=field_name,
+            )
+        except MetadataNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except MetadataValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        finally:
+            connection.close()
 
     application.include_router(
         create_inspector_router(

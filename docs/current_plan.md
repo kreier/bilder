@@ -168,6 +168,8 @@ The goal is a genuinely useful catalogue **without AI or sophisticated image ana
 
 # Phase 3 — Metadata
 
+**Completed (`v0.4.0`)**
+
 Once the deterministic catalogue is reliable, expand metadata handling.
 
 Add:

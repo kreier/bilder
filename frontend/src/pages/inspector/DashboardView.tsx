@@ -150,6 +150,12 @@ export function DashboardView({ dataset, onNavigate }: DashboardViewProps) {
                     sub="Append-only audit log"
                     onClick={() => onNavigate("events")}
                 />
+                <MetricTile
+                    label="Metadata Obs."
+                    value={counts.metadata?.observations ?? 0}
+                    sub={`${counts.metadata?.photos_with_metadata ?? 0} photo(s) reconciled`}
+                    onClick={() => onNavigate("photos")}
+                />
             </div>
 
             <div
@@ -237,6 +243,32 @@ export function DashboardView({ dataset, onNavigate }: DashboardViewProps) {
                             tone="blue"
                             actionLabel="Browse Photos"
                             onAction={() => onNavigate("photos")}
+                        />
+                        <SignalRow
+                            label="Photos With GPS Coordinates"
+                            count={highlights.photos_with_gps ?? 0}
+                            tone="blue"
+                            actionLabel="Filter GPS"
+                            onAction={() =>
+                                onNavigate("photos", undefined, {
+                                    has_gps: "true",
+                                })
+                            }
+                        />
+                        <SignalRow
+                            label="Competing Metadata Observations"
+                            count={highlights.metadata_conflicts ?? 0}
+                            tone={
+                                (highlights.metadata_conflicts ?? 0) > 0
+                                    ? "amber"
+                                    : "ok"
+                            }
+                            actionLabel="Inspect"
+                            onAction={() =>
+                                onNavigate("photos", undefined, {
+                                    has_conflicts: "true",
+                                })
+                            }
                         />
                     </div>
                 </section>

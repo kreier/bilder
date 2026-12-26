@@ -167,6 +167,12 @@ const BADGE_PALETTES: Record<string, { bg: string; fg: string; border: string }>
     finding_discovered: { bg: "#fffbeb", fg: "#b45309", border: "#fde68a" },
     file_discovered: { bg: "#ecfdf5", fg: "#047857", border: "#a7f3d0" },
     version_created: { bg: "#f0f9ff", fg: "#0369a1", border: "#bae6fd" },
+    manual: { bg: "#eff6ff", fg: "#1d4ed8", border: "#bfdbfe" },
+    xmp: { bg: "#f5f3ff", fg: "#6d28d9", border: "#ddd6fe" },
+    exif: { bg: "#ecfdf5", fg: "#047857", border: "#a7f3d0" },
+    external: { bg: "#f0f9ff", fg: "#0369a1", border: "#bae6fd" },
+    filesystem: { bg: "#f1f5f9", fg: "#475569", border: "#cbd5e1" },
+    inferred: { bg: "#fffbeb", fg: "#b45309", border: "#fde68a" },
 };
 
 export function StatusBadge({

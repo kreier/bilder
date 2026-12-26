@@ -4,6 +4,24 @@ All notable changes to Bilder are documented here.
 
 Bilder is in active early development. The changelog records development milestones, architectural freezes, and releases.
 
+## v0.4.0 — Phase 3 Metadata Observations, Provenance & Reconciliation (2026-12-26)
+
+### Architecture & Schema (ADR 0002)
+- Adopted [ADR 0002: Phase 3 Metadata Observations, Provenance & Canonical Reconciliation](docs/decisions/0002-phase-3-metadata.md).
+- Extended [`src/bilder/catalog.py`](src/bilder/catalog.py) backwards-compatibly with `metadata_observation` (immutable raw metadata observations with source type, confidence, extractor version, evidence, and reversible `superseded_at`) and `photo_metadata` (materialized canonical searchable metadata + per-field `provenance_json` and conflict flags).
+
+### Pure-Python Extraction & Reconciliation Engine
+- Added header-only standard-library metadata extractor [`src/bilder/metadata_extract.py`](src/bilder/metadata_extract.py) (zero new dependencies) supporting EXIF (JPEG APP1, TIFF/DNG/NEF/CR2/ARW/ORF/PEF/SRW IFD0/ExifIFD/GPSInfo, PNG `eXIf`, WebP `EXIF`), XMP (embedded packets and companion `.xmp` sidecars), image dimensions, and filesystem `st_mtime` fallback.
+- Added reconciliation & reversible manual override engine in [`src/bilder/metadata.py`](src/bilder/metadata.py) enforcing deterministic precedence (`manual > xmp > exif > external > filesystem`, never auto-promoting unaccepted `inferred` values) and surfacing competing extracted observations as conflicts rather than silently discarding them.
+- Integrated extraction into [`src/bilder/scanner_v2.py`](src/bilder/scanner_v2.py) with automatic metadata backfill on incremental rescans of unchanged files without re-hashing.
+
+### Metadata APIs, Inspector UI & Tests
+- Added `PUT /api/photos/{photo_id}/metadata` and `DELETE /api/photos/{photo_id}/metadata/{field_name}` in [`src/bilder/api/app.py`](src/bilder/api/app.py) for reversible manual overrides while keeping `/api/inspector/*` strictly read-only.
+- Updated **Database** ([`PhotosView.tsx`](frontend/src/pages/inspector/PhotosView.tsx), [`DashboardView.tsx`](frontend/src/pages/inspector/DashboardView.tsx), [`FileVersionsView.tsx`](frontend/src/pages/inspector/FileVersionsView.tsx)) with Camera/GPS/Conflict filters, Canonical Effective Metadata with source provenance badges, inline reversible Manual Override editor, and full Metadata Observations provenance log.
+- Enriched the 11-scenario synthetic dataset ([`src/bilder/synthetic.py`](src/bilder/synthetic.py)) with synthetic EXIF, GPS, manual override, and EXIF-vs-XMP conflict observations, and added end-to-end tests in [`tests/test_metadata.py`](tests/test_metadata.py).
+
+---
+
 ## v0.3.1 — Docker Update Workflow, System Update UI & GHCR Cleanup (2026-12-26)
 
 ### In-App Update Checker & Safe Pi4 Docker Updater

@@ -37,8 +37,8 @@ from .catalog import (
     record_scan_event,
     update_file_state,
     update_photo_status,
-    utc_now,
 )
+from .metadata import extract_and_record_file_metadata
 from .sources import is_hidden_entry
 
 SCANNER_VERSION = __version__
@@ -108,6 +108,7 @@ class ScanSummary:
     conflicts: int = 0
     errors: int = 0
     bytes_hashed: int = 0
+    metadata_observations: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -122,6 +123,7 @@ class ScanSummary:
             "conflicts": self.conflicts,
             "errors": self.errors,
             "bytes_hashed": self.bytes_hashed,
+            "metadata_observations": self.metadata_observations,
         }
 
 
@@ -557,6 +559,26 @@ def scan_catalog(
                             and int(existing["latest_size_bytes"]) == size_bytes
                             and str(existing["latest_mtime"]) == mtime_iso
                         ):
+                            # Backfill Phase 3 metadata on unchanged files scanned before Phase 3
+                            obs_count = int(
+                                connection.execute(
+                                    "SELECT COUNT(*) AS count FROM metadata_observation WHERE file_version_id = ?",
+                                    (int(existing["latest_version_id"]),),
+                                ).fetchone()["count"]
+                            )
+                            if obs_count == 0:
+                                summary.metadata_observations += (
+                                    extract_and_record_file_metadata(
+                                        connection,
+                                        photo_id=photo_id,
+                                        file_id=file_id,
+                                        file_version_id=int(existing["latest_version_id"]),
+                                        scan_run_id=scan_run_id,
+                                        file_path=full_path,
+                                        root_path=root,
+                                        filesystem_mtime=mtime_iso,
+                                    )
+                                )
                             summary.unchanged += 1
                             files_processed += 1
                             emit_progress(rel_path)
@@ -588,6 +610,18 @@ def scan_catalog(
                                 sha256=digest,
                                 size_bytes=size_bytes,
                                 filesystem_mtime=mtime_iso,
+                            )
+                            summary.metadata_observations += (
+                                extract_and_record_file_metadata(
+                                    connection,
+                                    photo_id=photo_id,
+                                    file_id=file_id,
+                                    file_version_id=new_ver_id,
+                                    scan_run_id=scan_run_id,
+                                    file_path=full_path,
+                                    root_path=root,
+                                    filesystem_mtime=mtime_iso,
+                                )
                             )
                             record_scan_event(
                                 connection,
@@ -627,6 +661,7 @@ def scan_catalog(
                         pending_new_photos.append(
                             {
                                 "rel_path": rel_path,
+                                "full_path": full_path,
                                 "filename": full_path.name,
                                 "sha256": digest,
                                 "size_bytes": size_bytes,
@@ -791,6 +826,18 @@ def scan_catalog(
                     sha256=digest,
                     size_bytes=size_bytes,
                     filesystem_mtime=mtime_iso,
+                )
+                summary.metadata_observations += (
+                    extract_and_record_file_metadata(
+                        connection,
+                        photo_id=photo_id,
+                        file_id=file_id,
+                        file_version_id=version_id,
+                        scan_run_id=scan_run_id,
+                        file_path=item["full_path"],
+                        root_path=root,
+                        filesystem_mtime=mtime_iso,
+                    )
                 )
                 record_scan_event(
                     connection,

@@ -44,6 +44,58 @@ export interface InspectorEvent {
     details: Record<string, unknown> | string | null;
 }
 
+export interface MetadataProvenanceEntry {
+    observation_id: number;
+    source_type: string;
+    confidence: number;
+    observation_count: number;
+    distinct_extracted_values: number;
+    has_conflict: boolean;
+}
+
+export interface CanonicalPhotoMetadata {
+    photo_id: number;
+    captured_at: string | null;
+    width: number | null;
+    height: number | null;
+    orientation: number | null;
+    camera_make: string | null;
+    camera_model: string | null;
+    lens_model: string | null;
+    focal_length_mm: number | null;
+    aperture_fnumber: number | null;
+    exposure_time: string | null;
+    iso: number | null;
+    gps_latitude: number | null;
+    gps_longitude: number | null;
+    gps_altitude_m: number | null;
+    title: string | null;
+    description: string | null;
+    rating: number | null;
+    keywords: string[] | null;
+    has_gps: boolean;
+    has_conflicts: boolean;
+    provenance: Record<string, MetadataProvenanceEntry>;
+    reconciled_at: string;
+}
+
+export interface MetadataObservationItem {
+    id: number;
+    photo_id?: number;
+    file_id?: number | null;
+    file_version_id?: number | null;
+    scan_run_id?: number | null;
+    source_type: string;
+    field_name: string;
+    value_text: string;
+    value_json?: unknown;
+    confidence: number;
+    extractor_version: string;
+    evidence: Record<string, unknown> | string | null;
+    observed_at: string;
+    superseded_at: string | null;
+}
+
 export interface InspectorCounts {
     photos: { total: number; active: number; missing: number; quarantined: number };
     files: { total: number; present: number; missing: number; excluded: number };
@@ -60,6 +112,12 @@ export interface InspectorCounts {
         partial: number;
     };
     scan_events: number;
+    metadata?: {
+        observations: number;
+        photos_with_metadata: number;
+        photos_with_gps: number;
+        photos_with_conflicts: number;
+    };
 }
 
 export interface InspectorDashboard {
@@ -89,6 +147,10 @@ export interface InspectorDashboard {
         hash_conflicts: number;
         multi_file_photos: number;
         multi_version_files: number;
+        photos_with_metadata?: number;
+        photos_with_gps?: number;
+        metadata_conflicts?: number;
+        metadata_observations?: number;
     };
 }
 
@@ -106,6 +168,15 @@ export interface PhotoSummary {
     primary_filename: string | null;
     has_duplicates: boolean;
     has_hash_conflict: boolean;
+    captured_at?: string | null;
+    width?: number | null;
+    height?: number | null;
+    camera_make?: string | null;
+    camera_model?: string | null;
+    title?: string | null;
+    rating?: number | null;
+    has_gps?: boolean;
+    has_metadata_conflicts?: boolean;
 }
 
 export interface PhotosListResponse {
@@ -114,6 +185,7 @@ export interface PhotosListResponse {
     total: number;
     limit: number;
     offset: number;
+    available_cameras?: string[];
     photos: PhotoSummary[];
 }
 
@@ -137,6 +209,8 @@ export interface PhotoDetailResponse {
         updated_at: string;
     };
     summary_notes: string[];
+    canonical_metadata?: CanonicalPhotoMetadata | null;
+    metadata_observations?: MetadataObservationItem[];
     files: Array<{
         id: number;
         scan_root_id: number;
@@ -344,6 +418,7 @@ export interface FileVersionDetailResponse {
         is_current: boolean;
         is_selected: boolean;
     }>;
+    metadata_observations?: MetadataObservationItem[];
     events: InspectorEvent[];
 }
 
@@ -596,13 +671,48 @@ export async function getInspectorPhotos(params: {
     dataset?: InspectorDataset;
     status?: string;
     search?: string;
+    camera?: string;
+    has_gps?: boolean;
+    has_conflicts?: boolean;
     limit?: number;
     offset?: number;
 }): Promise<PhotosListResponse> {
     guardWasm();
     return apiRequest<PhotosListResponse>(
-        `/api/inspector/photos${buildQuery(params)}`,
+        `/api/inspector/photos${buildQuery({
+            ...params,
+            has_gps: params.has_gps ? "true" : undefined,
+            has_conflicts: params.has_conflicts ? "true" : undefined,
+        })}`,
     );
+}
+
+export async function setManualPhotoMetadata(
+    photoId: number,
+    payload: { field_name: string; value: string; note?: string },
+): Promise<{ observation_id: number; canonical_metadata: CanonicalPhotoMetadata }> {
+    guardWasm();
+    return apiRequest<{
+        observation_id: number;
+        canonical_metadata: CanonicalPhotoMetadata;
+    }>(`/api/photos/${photoId}/metadata`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+    });
+}
+
+export async function revertManualPhotoMetadata(
+    photoId: number,
+    fieldName: string,
+): Promise<{ reverted_count: number; canonical_metadata: CanonicalPhotoMetadata }> {
+    guardWasm();
+    return apiRequest<{
+        reverted_count: number;
+        canonical_metadata: CanonicalPhotoMetadata;
+    }>(`/api/photos/${photoId}/metadata/${encodeURIComponent(fieldName)}`, {
+        method: "DELETE",
+    });
 }
 
 export async function getInspectorPhotoDetail(

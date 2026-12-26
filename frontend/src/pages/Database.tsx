@@ -176,10 +176,12 @@ function Database() {
             case "photos":
                 return (
                     <PhotosView
-                        key={`photos:${dataset}:${route.id ?? "list"}:${p.status ?? ""}`}
+                        key={`photos:${dataset}:${route.id ?? "list"}:${p.status ?? ""}:${p.has_gps ?? ""}:${p.has_conflicts ?? ""}`}
                         dataset={dataset}
                         selectedId={route.id}
                         initialStatus={p.status ?? ""}
+                        initialHasGps={p.has_gps === "true"}
+                        initialHasConflicts={p.has_conflicts === "true"}
                         onNavigate={navigateInspector}
                     />
                 );

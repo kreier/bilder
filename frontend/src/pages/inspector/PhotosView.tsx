@@ -1,14 +1,18 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 import {
     getInspectorPhotoDetail,
     getInspectorPhotos,
+    revertManualPhotoMetadata,
+    setManualPhotoMetadata,
+    type CanonicalPhotoMetadata,
     type InspectorDataset,
     type PhotoDetailResponse,
     type PhotosListResponse,
 } from "../../api/inspector";
 import {
     BackBar,
+    buttonStyle,
     cardStyle,
     EmptyState,
     EntityLink,
@@ -28,10 +32,25 @@ import {
     type NavigateInspectorFn,
 } from "./shared";
 
+const MANUAL_FIELD_OPTIONS: Array<{ value: string; label: string; placeholder: string }> = [
+    { value: "title", label: "Title", placeholder: "e.g. Summer in the Alps" },
+    { value: "description", label: "Description", placeholder: "Short description or caption" },
+    { value: "captured_at", label: "Capture Date (ISO-8601)", placeholder: "2024-05-12T14:22:00+02:00" },
+    { value: "rating", label: "Rating (0-5)", placeholder: "5" },
+    { value: "keywords", label: "Keywords (comma-separated)", placeholder: "family, vacation, mountains" },
+    { value: "camera_make", label: "Camera Make", placeholder: "Nikon" },
+    { value: "camera_model", label: "Camera Model", placeholder: "Nikon Z6 II" },
+    { value: "lens_model", label: "Lens Model", placeholder: "NIKKOR Z 24-70mm f/4 S" },
+    { value: "gps_latitude", label: "GPS Latitude", placeholder: "48.135125" },
+    { value: "gps_longitude", label: "GPS Longitude", placeholder: "11.581981" },
+];
+
 interface PhotosViewProps {
     dataset: InspectorDataset;
     selectedId?: number;
     initialStatus?: string;
+    initialHasGps?: boolean;
+    initialHasConflicts?: boolean;
     onNavigate: NavigateInspectorFn;
 }
 
@@ -39,6 +58,8 @@ export function PhotosView({
     dataset,
     selectedId,
     initialStatus = "",
+    initialHasGps = false,
+    initialHasConflicts = false,
     onNavigate,
 }: PhotosViewProps) {
     if (selectedId !== undefined) {
@@ -55,6 +76,8 @@ export function PhotosView({
         <PhotoList
             dataset={dataset}
             initialStatus={initialStatus}
+            initialHasGps={initialHasGps}
+            initialHasConflicts={initialHasConflicts}
             onNavigate={onNavigate}
         />
     );
@@ -63,13 +86,20 @@ export function PhotosView({
 function PhotoList({
     dataset,
     initialStatus,
+    initialHasGps,
+    initialHasConflicts,
     onNavigate,
 }: {
     dataset: InspectorDataset;
     initialStatus: string;
+    initialHasGps: boolean;
+    initialHasConflicts: boolean;
     onNavigate: NavigateInspectorFn;
 }) {
     const [status, setStatus] = useState(initialStatus);
+    const [camera, setCamera] = useState("");
+    const [hasGps, setHasGps] = useState(initialHasGps);
+    const [hasConflicts, setHasConflicts] = useState(initialHasConflicts);
     const [search, setSearch] = useState("");
     const [data, setData] = useState<PhotosListResponse | null>(null);
     const [error, setError] = useState<string | null>(null);
@@ -79,6 +109,9 @@ function PhotoList({
         getInspectorPhotos({
             dataset,
             status: status || undefined,
+            camera: camera || undefined,
+            has_gps: hasGps || undefined,
+            has_conflicts: hasConflicts || undefined,
             search: search.trim() || undefined,
             limit: 200,
         })
@@ -100,7 +133,9 @@ function PhotoList({
         return () => {
             active = false;
         };
-    }, [dataset, status, search]);
+    }, [dataset, status, camera, hasGps, hasConflicts, search]);
+
+    const cameras = data?.available_cameras ?? [];
 
     return (
         <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
@@ -124,13 +159,65 @@ function PhotoList({
                     <option value="quarantined">quarantined</option>
                 </select>
 
+                {cameras.length > 0 && (
+                    <select
+                        aria-label="Filter by camera model"
+                        value={camera}
+                        onChange={(e) => setCamera(e.target.value)}
+                        style={inputStyle}
+                    >
+                        <option value="">All cameras</option>
+                        {cameras.map((cam) => (
+                            <option key={cam} value={cam}>
+                                {cam}
+                            </option>
+                        ))}
+                    </select>
+                )}
+
                 <input
                     type="search"
-                    placeholder="Search by Photo ID, path, filename, or SHA-256…"
+                    placeholder="Search Photo ID, path, title, camera, lens, or SHA-256…"
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
-                    style={{ ...inputStyle, minWidth: "280px", flex: "1 1 280px" }}
+                    style={{ ...inputStyle, minWidth: "260px", flex: "1 1 260px" }}
                 />
+
+                <label
+                    style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: "5px",
+                        fontSize: "13px",
+                        color: "#334155",
+                        cursor: "pointer",
+                    }}
+                >
+                    <input
+                        type="checkbox"
+                        checked={hasGps}
+                        onChange={(e) => setHasGps(e.target.checked)}
+                    />
+                    Has GPS
+                </label>
+
+                <label
+                    style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: "5px",
+                        fontSize: "13px",
+                        color: "#334155",
+                        cursor: "pointer",
+                    }}
+                >
+                    <input
+                        type="checkbox"
+                        checked={hasConflicts}
+                        onChange={(e) => setHasConflicts(e.target.checked)}
+                    />
+                    Metadata conflicts
+                </label>
 
                 {data && (
                     <span style={{ fontSize: "13px", color: "#64748b" }}>
@@ -152,10 +239,11 @@ function PhotoList({
                             <tr>
                                 <th style={thStyle}>Photo</th>
                                 <th style={thStyle}>Status</th>
-                                <th style={thStyle}>Primary Tracked Path</th>
-                                <th style={thStyle}>Backing Files</th>
+                                <th style={thStyle}>Path / Title</th>
+                                <th style={thStyle}>Captured</th>
+                                <th style={thStyle}>Camera / Size</th>
+                                <th style={thStyle}>Files</th>
                                 <th style={thStyle}>Provenance / Signals</th>
-                                <th style={thStyle}>Updated</th>
                             </tr>
                         </thead>
                         <tbody>
@@ -172,27 +260,72 @@ function PhotoList({
                                     <td style={tdStyle}>
                                         <StatusBadge value={photo.status} />
                                     </td>
+                                    <td style={tdStyle}>
+                                        {photo.title && (
+                                            <div
+                                                style={{
+                                                    fontWeight: 600,
+                                                    marginBottom: "2px",
+                                                }}
+                                            >
+                                                {photo.title}
+                                            </div>
+                                        )}
+                                        <div
+                                            style={{
+                                                ...monoStyle,
+                                                color: photo.title
+                                                    ? "#64748b"
+                                                    : "#0f172a",
+                                                overflowWrap: "anywhere",
+                                            }}
+                                        >
+                                            {photo.primary_rel_path ?? (
+                                                <span style={{ color: "#94a3b8" }}>
+                                                    No files
+                                                </span>
+                                            )}
+                                        </div>
+                                    </td>
                                     <td
                                         style={{
                                             ...tdStyle,
-                                            ...monoStyle,
-                                            overflowWrap: "anywhere",
+                                            fontSize: "12.5px",
+                                            color: "#334155",
+                                            whiteSpace: "nowrap",
                                         }}
                                     >
-                                        {photo.primary_rel_path ?? (
-                                            <span style={{ color: "#94a3b8" }}>
-                                                No files
-                                            </span>
+                                        {photo.captured_at
+                                            ? formatTimestamp(photo.captured_at)
+                                            : "—"}
+                                    </td>
+                                    <td style={{ ...tdStyle, fontSize: "12.5px" }}>
+                                        <div>
+                                            {photo.camera_model ??
+                                                photo.camera_make ??
+                                                "—"}
+                                        </div>
+                                        {photo.width && photo.height && (
+                                            <div
+                                                style={{
+                                                    ...monoStyle,
+                                                    fontSize: "11.5px",
+                                                    color: "#64748b",
+                                                }}
+                                            >
+                                                {photo.width}×{photo.height}
+                                            </div>
                                         )}
                                     </td>
                                     <td style={tdStyle}>
                                         <strong>{photo.file_count}</strong>{" "}
-                                        <span style={{ color: "#64748b", fontSize: "12px" }}>
-                                            ({photo.present_file_count} present
-                                            {photo.missing_file_count > 0
-                                                ? `, ${photo.missing_file_count} missing`
-                                                : ""}
-                                            )
+                                        <span
+                                            style={{
+                                                color: "#64748b",
+                                                fontSize: "12px",
+                                            }}
+                                        >
+                                            ({photo.present_file_count} present)
                                         </span>
                                     </td>
                                     <td style={tdStyle}>
@@ -200,32 +333,44 @@ function PhotoList({
                                             style={{
                                                 display: "flex",
                                                 flexWrap: "wrap",
-                                                gap: "6px",
+                                                gap: "5px",
                                             }}
                                         >
+                                            {photo.has_gps && (
+                                                <StatusBadge
+                                                    value="exif"
+                                                    label="GPS"
+                                                />
+                                            )}
+                                            {photo.has_metadata_conflicts && (
+                                                <StatusBadge
+                                                    value="file_modified"
+                                                    label="Metadata conflict"
+                                                />
+                                            )}
                                             {photo.has_duplicates && (
                                                 <StatusBadge
                                                     value="version_created"
-                                                    label="Physical duplicates"
+                                                    label="Duplicates"
                                                 />
                                             )}
                                             {!photo.has_duplicates &&
                                                 photo.file_count > 1 && (
                                                     <StatusBadge
                                                         value="classified"
-                                                        label="Multi-representation"
+                                                        label="Multi-file"
                                                     />
                                                 )}
                                             {photo.source_count > 0 && (
                                                 <StatusBadge
                                                     value="file_moved"
-                                                    label={`Derived (${photo.source_count} source${photo.source_count > 1 ? "s" : ""})`}
+                                                    label={`Derived (${photo.source_count})`}
                                                 />
                                             )}
                                             {photo.derivative_count > 0 && (
                                                 <StatusBadge
                                                     value="classified"
-                                                    label={`${photo.derivative_count} derivative${photo.derivative_count > 1 ? "s" : ""}`}
+                                                    label={`${photo.derivative_count} deriv.`}
                                                 />
                                             )}
                                             {photo.has_hash_conflict && (
@@ -234,31 +379,7 @@ function PhotoList({
                                                     label="Hash conflict"
                                                 />
                                             )}
-                                            {!photo.has_duplicates &&
-                                                photo.file_count <= 1 &&
-                                                photo.source_count === 0 &&
-                                                photo.derivative_count === 0 &&
-                                                !photo.has_hash_conflict && (
-                                                    <span
-                                                        style={{
-                                                            color: "#94a3b8",
-                                                            fontSize: "12px",
-                                                        }}
-                                                    >
-                                                        Standard
-                                                    </span>
-                                                )}
                                         </div>
-                                    </td>
-                                    <td
-                                        style={{
-                                            ...tdStyle,
-                                            fontSize: "12.5px",
-                                            color: "#64748b",
-                                            whiteSpace: "nowrap",
-                                        }}
-                                    >
-                                        {formatTimestamp(photo.updated_at)}
                                     </td>
                                 </tr>
                             ))}
@@ -281,6 +402,14 @@ function PhotoDetail({
 }) {
     const [data, setData] = useState<PhotoDetailResponse | null>(null);
     const [error, setError] = useState<string | null>(null);
+    const [reloadTick, setReloadTick] = useState(0);
+
+    // Manual metadata override editor state (active only on live catalog dataset)
+    const [editField, setEditField] = useState("title");
+    const [editValue, setEditValue] = useState("");
+    const [editNote, setEditNote] = useState("");
+    const [savingOverride, setSavingOverride] = useState(false);
+    const [overrideError, setOverrideError] = useState<string | null>(null);
 
     useEffect(() => {
         let active = true;
@@ -303,7 +432,54 @@ function PhotoDetail({
         return () => {
             active = false;
         };
-    }, [dataset, photoId]);
+    }, [dataset, photoId, reloadTick]);
+
+    const handleSaveOverride = useCallback(
+        async (event: React.FormEvent) => {
+            event.preventDefault();
+            if (!editValue.trim()) {
+                return;
+            }
+            setSavingOverride(true);
+            setOverrideError(null);
+            try {
+                await setManualPhotoMetadata(photoId, {
+                    field_name: editField,
+                    value: editValue.trim(),
+                    note: editNote.trim() || undefined,
+                });
+                setEditValue("");
+                setEditNote("");
+                setReloadTick((t) => t + 1);
+            } catch (err: unknown) {
+                setOverrideError(
+                    err instanceof Error
+                        ? err.message
+                        : "Could not save manual metadata override.",
+                );
+            } finally {
+                setSavingOverride(false);
+            }
+        },
+        [photoId, editField, editValue, editNote],
+    );
+
+    const handleRevertOverride = useCallback(
+        async (fieldName: string) => {
+            setOverrideError(null);
+            try {
+                await revertManualPhotoMetadata(photoId, fieldName);
+                setReloadTick((t) => t + 1);
+            } catch (err: unknown) {
+                setOverrideError(
+                    err instanceof Error
+                        ? err.message
+                        : `Could not revert override for ${fieldName}.`,
+                );
+            }
+        },
+        [photoId],
+    );
 
     if (error) {
         return (
@@ -324,12 +500,21 @@ function PhotoDetail({
     const {
         photo,
         summary_notes,
+        canonical_metadata,
+        metadata_observations = [],
         files,
         derivations,
         promoted_findings,
         hash_conflicts,
         events,
     } = data;
+
+    const canEditManual = data.dataset === "catalog";
+    const selectedFieldMeta =
+        MANUAL_FIELD_OPTIONS.find((f) => f.value === editField) ??
+        MANUAL_FIELD_OPTIONS[0];
+
+    const canonicalRows = buildCanonicalDisplayRows(canonical_metadata ?? null);
 
     return (
         <div style={{ display: "flex", flexDirection: "column", gap: "20px" }}>
@@ -352,6 +537,9 @@ function PhotoDetail({
                 >
                     <h2 style={{ margin: 0, fontSize: "20px" }}>
                         Logical Photo #{photo.id}
+                        {canonical_metadata?.title
+                            ? ` — ${canonical_metadata.title}`
+                            : ""}
                     </h2>
                     <div style={{ fontSize: "12.5px", color: "#64748b" }}>
                         Created {formatTimestamp(photo.created_at)} · Updated{" "}
@@ -388,6 +576,403 @@ function PhotoDetail({
                     </ul>
                 </div>
             </section>
+
+            {/* Phase 3: Canonical Effective Metadata & Provenance */}
+            <section style={cardStyle}>
+                <div
+                    style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        gap: "10px",
+                        flexWrap: "wrap",
+                        marginBottom: "14px",
+                    }}
+                >
+                    <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                        <h3 style={{ margin: 0, fontSize: "16px" }}>
+                            Canonical Effective Metadata
+                        </h3>
+                        {canonical_metadata?.has_conflicts && (
+                            <StatusBadge
+                                value="file_modified"
+                                label="Competing observations detected"
+                            />
+                        )}
+                    </div>
+                    {canonical_metadata?.reconciled_at && (
+                        <span style={{ fontSize: "12px", color: "#64748b" }}>
+                            Reconciled {formatTimestamp(canonical_metadata.reconciled_at)}
+                        </span>
+                    )}
+                </div>
+
+                {canonicalRows.length === 0 ? (
+                    <p style={{ margin: 0, color: "#64748b", fontSize: "13.5px" }}>
+                        No metadata observations recorded yet. Rescan the folder to
+                        extract EXIF, XMP, and filesystem metadata.
+                    </p>
+                ) : (
+                    <dl
+                        style={{
+                            display: "grid",
+                            gridTemplateColumns: "max-content 1fr",
+                            gap: "10px 20px",
+                            margin: 0,
+                            fontSize: "13.5px",
+                        }}
+                    >
+                        {canonicalRows.map((row) => {
+                            const competingObs = row.provenance?.has_conflict
+                                ? metadata_observations.filter(
+                                      (o) =>
+                                          o.field_name === row.field &&
+                                          o.superseded_at === null &&
+                                          o.source_type !== "filesystem" &&
+                                          o.source_type !== "manual",
+                                  )
+                                : [];
+
+                            return (
+                                <div
+                                    key={row.field}
+                                    style={{ display: "contents" }}
+                                >
+                                    <dt style={{ color: "#64748b" }}>{row.label}</dt>
+                                    <dd
+                                        style={{
+                                            margin: 0,
+                                            display: "flex",
+                                            flexDirection: "column",
+                                            gap: "6px",
+                                        }}
+                                    >
+                                        <div
+                                            style={{
+                                                display: "flex",
+                                                alignItems: "center",
+                                                gap: "8px",
+                                                flexWrap: "wrap",
+                                            }}
+                                        >
+                                            <span style={row.mono ? monoStyle : undefined}>
+                                                {row.displayValue}
+                                            </span>
+                                            {row.provenance && (
+                                                <StatusBadge
+                                                    value={row.provenance.source_type}
+                                                />
+                                            )}
+                                            {row.provenance?.has_conflict && (
+                                                <StatusBadge
+                                                    value="file_modified"
+                                                    label={`${row.provenance.distinct_extracted_values} competing`}
+                                                />
+                                            )}
+                                            {canEditManual &&
+                                                row.provenance?.source_type ===
+                                                    "manual" && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() =>
+                                                            void handleRevertOverride(
+                                                                row.field,
+                                                            )
+                                                        }
+                                                        style={{
+                                                            ...buttonStyle,
+                                                            padding: "2px 8px",
+                                                            fontSize: "11.5px",
+                                                        }}
+                                                    >
+                                                        Revert override
+                                                    </button>
+                                                )}
+                                        </div>
+
+                                        {competingObs.length > 1 && (
+                                            <div
+                                                style={{
+                                                    padding: "8px 10px",
+                                                    borderRadius: "6px",
+                                                    background: "#fffbeb",
+                                                    border: "1px solid #fde68a",
+                                                    fontSize: "12px",
+                                                    color: "#78350f",
+                                                    display: "flex",
+                                                    flexDirection: "column",
+                                                    gap: "4px",
+                                                }}
+                                            >
+                                                <strong style={{ fontSize: "11.5px" }}>
+                                                    Why competing:
+                                                </strong>
+                                                {competingObs.map((co) => {
+                                                    const ev =
+                                                        co.evidence &&
+                                                        typeof co.evidence === "object"
+                                                            ? (co.evidence as Record<
+                                                                  string,
+                                                                  unknown
+                                                              >)
+                                                            : null;
+                                                    const hint =
+                                                        (ev?.property as string) ||
+                                                        (ev?.tag as string) ||
+                                                        (ev?.sidecar as string) ||
+                                                        null;
+                                                    return (
+                                                        <div
+                                                            key={co.id}
+                                                            style={{
+                                                                display: "flex",
+                                                                alignItems: "center",
+                                                                gap: "6px",
+                                                                flexWrap: "wrap",
+                                                            }}
+                                                        >
+                                                            <StatusBadge
+                                                                value={co.source_type}
+                                                            />
+                                                            <code style={monoStyle}>
+                                                                {co.value_text}
+                                                            </code>
+                                                            {hint && (
+                                                                <span
+                                                                    style={{
+                                                                        color: "#92400e",
+                                                                    }}
+                                                                >
+                                                                    ({hint})
+                                                                </span>
+                                                            )}
+                                                        </div>
+                                                    );
+                                                })}
+                                            </div>
+                                        )}
+                                    </dd>
+                                </div>
+                            );
+                        })}
+                    </dl>
+                )}
+
+                {canEditManual && (
+                    <form
+                        onSubmit={(e) => void handleSaveOverride(e)}
+                        style={{
+                            marginTop: "18px",
+                            paddingTop: "16px",
+                            borderTop: "1px solid #e2e8f0",
+                            display: "flex",
+                            flexDirection: "column",
+                            gap: "10px",
+                        }}
+                    >
+                        <div
+                            style={{
+                                fontSize: "12px",
+                                fontWeight: 700,
+                                textTransform: "uppercase",
+                                letterSpacing: "0.05em",
+                                color: "#64748b",
+                            }}
+                        >
+                            Manual Catalog Override (Precedence: manual &gt; xmp &gt;
+                            exif &gt; filesystem — reversible)
+                        </div>
+                        {overrideError && <ErrorBanner message={overrideError} />}
+                        <div
+                            style={{
+                                display: "flex",
+                                gap: "8px",
+                                flexWrap: "wrap",
+                                alignItems: "center",
+                            }}
+                        >
+                            <select
+                                aria-label="Metadata field to override"
+                                value={editField}
+                                onChange={(e) => setEditField(e.target.value)}
+                                style={inputStyle}
+                            >
+                                {MANUAL_FIELD_OPTIONS.map((opt) => (
+                                    <option key={opt.value} value={opt.value}>
+                                        {opt.label}
+                                    </option>
+                                ))}
+                            </select>
+
+                            <input
+                                type="text"
+                                placeholder={selectedFieldMeta.placeholder}
+                                value={editValue}
+                                onChange={(e) => setEditValue(e.target.value)}
+                                style={{
+                                    ...inputStyle,
+                                    minWidth: "220px",
+                                    flex: "1 1 220px",
+                                }}
+                            />
+
+                            <input
+                                type="text"
+                                placeholder="Optional note"
+                                value={editNote}
+                                onChange={(e) => setEditNote(e.target.value)}
+                                style={{ ...inputStyle, minWidth: "160px" }}
+                            />
+
+                            <button
+                                type="submit"
+                                disabled={savingOverride || !editValue.trim()}
+                                style={{
+                                    ...buttonStyle,
+                                    background: "#2563eb",
+                                    color: "#ffffff",
+                                    borderColor: "#1d4ed8",
+                                    opacity:
+                                        savingOverride || !editValue.trim()
+                                            ? 0.6
+                                            : 1,
+                                }}
+                            >
+                                {savingOverride ? "Saving…" : "Save Override"}
+                            </button>
+                        </div>
+                    </form>
+                )}
+            </section>
+
+            {/* Phase 3: Immutable Metadata Observations Log */}
+            {metadata_observations.length > 0 && (
+                <section>
+                    <h3 style={{ margin: "0 0 10px", fontSize: "16px" }}>
+                        Metadata Observations &amp; Provenance History (
+                        {metadata_observations.length})
+                    </h3>
+                    <div style={tableCardStyle}>
+                        <table style={tableStyle}>
+                            <thead>
+                                <tr>
+                                    <th style={thStyle}>Field</th>
+                                    <th style={thStyle}>Source</th>
+                                    <th style={thStyle}>Observed Value</th>
+                                    <th style={thStyle}>Origin / Version</th>
+                                    <th style={thStyle}>Status</th>
+                                    <th style={thStyle}>Observed</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {metadata_observations.map((obs) => {
+                                    const winningId =
+                                        canonical_metadata?.provenance?.[
+                                            obs.field_name
+                                        ]?.observation_id;
+                                    const isWinner =
+                                        obs.superseded_at === null &&
+                                        winningId === obs.id;
+                                    return (
+                                        <tr
+                                            key={obs.id}
+                                            style={{
+                                                opacity: obs.superseded_at ? 0.6 : 1,
+                                            }}
+                                        >
+                                            <td style={{ ...tdStyle, ...monoStyle }}>
+                                                {obs.field_name}
+                                            </td>
+                                            <td style={tdStyle}>
+                                                <StatusBadge value={obs.source_type} />
+                                            </td>
+                                            <td
+                                                style={{
+                                                    ...tdStyle,
+                                                    ...monoStyle,
+                                                    overflowWrap: "anywhere",
+                                                }}
+                                            >
+                                                {obs.value_text}
+                                            </td>
+                                            <td style={tdStyle}>
+                                                <div
+                                                    style={{
+                                                        display: "flex",
+                                                        flexDirection: "column",
+                                                        gap: "4px",
+                                                    }}
+                                                >
+                                                    {obs.file_version_id !== null &&
+                                                        obs.file_version_id !==
+                                                            undefined && (
+                                                            <div>
+                                                                <EntityLink
+                                                                    label={`Version #${obs.file_version_id}`}
+                                                                    tone="purple"
+                                                                    onClick={() =>
+                                                                        onNavigate(
+                                                                            "file-versions",
+                                                                            obs.file_version_id!,
+                                                                        )
+                                                                    }
+                                                                />
+                                                            </div>
+                                                        )}
+                                                    {obs.evidence && (
+                                                        <span
+                                                            style={{
+                                                                ...monoStyle,
+                                                                fontSize: "11.5px",
+                                                                color: "#64748b",
+                                                            }}
+                                                        >
+                                                            {typeof obs.evidence ===
+                                                            "string"
+                                                                ? obs.evidence
+                                                                : JSON.stringify(
+                                                                      obs.evidence,
+                                                                  )}
+                                                        </span>
+                                                    )}
+                                                </div>
+                                            </td>
+                                            <td style={tdStyle}>
+                                                {obs.superseded_at ? (
+                                                    <StatusBadge
+                                                        value="cancelled"
+                                                        label="Superseded"
+                                                    />
+                                                ) : isWinner ? (
+                                                    <StatusBadge
+                                                        value="active"
+                                                        label="Canonical"
+                                                    />
+                                                ) : (
+                                                    <StatusBadge
+                                                        value="excluded"
+                                                        label="Retained"
+                                                    />
+                                                )}
+                                            </td>
+                                            <td
+                                                style={{
+                                                    ...tdStyle,
+                                                    fontSize: "12px",
+                                                    color: "#64748b",
+                                                    whiteSpace: "nowrap",
+                                                }}
+                                            >
+                                                {formatTimestamp(obs.observed_at)}
+                                            </td>
+                                        </tr>
+                                    );
+                                })}
+                            </tbody>
+                        </table>
+                    </div>
+                </section>
+            )}
 
             {hash_conflicts.length > 0 && (
                 <section
@@ -725,4 +1310,147 @@ function PhotoDetail({
             </section>
         </div>
     );
+}
+
+function buildCanonicalDisplayRows(meta: CanonicalPhotoMetadata | null) {
+    if (!meta) {
+        return [];
+    }
+    const rows: Array<{
+        field: string;
+        label: string;
+        displayValue: string;
+        mono?: boolean;
+        provenance?: CanonicalPhotoMetadata["provenance"][string];
+    }> = [];
+
+    const p = meta.provenance ?? {};
+
+    if (meta.title) {
+        rows.push({ field: "title", label: "Title", displayValue: meta.title, provenance: p.title });
+    }
+    if (meta.description) {
+        rows.push({
+            field: "description",
+            label: "Description",
+            displayValue: meta.description,
+            provenance: p.description,
+        });
+    }
+    if (meta.captured_at) {
+        rows.push({
+            field: "captured_at",
+            label: "Captured",
+            displayValue: formatTimestamp(meta.captured_at),
+            mono: true,
+            provenance: p.captured_at,
+        });
+    }
+    if (meta.camera_make) {
+        rows.push({
+            field: "camera_make",
+            label: "Camera Make",
+            displayValue: meta.camera_make,
+            provenance: p.camera_make,
+        });
+    }
+    if (meta.camera_model) {
+        rows.push({
+            field: "camera_model",
+            label: "Camera Model",
+            displayValue: meta.camera_model,
+            provenance: p.camera_model,
+        });
+    }
+    if (meta.lens_model) {
+        rows.push({
+            field: "lens_model",
+            label: "Lens",
+            displayValue: meta.lens_model,
+            provenance: p.lens_model,
+        });
+    }
+    if (meta.focal_length_mm !== null) {
+        rows.push({
+            field: "focal_length_mm",
+            label: "Focal Length",
+            displayValue: `${meta.focal_length_mm} mm`,
+            mono: true,
+            provenance: p.focal_length_mm,
+        });
+    }
+    if (meta.aperture_fnumber !== null) {
+        rows.push({
+            field: "aperture_fnumber",
+            label: "Aperture",
+            displayValue: `f/${meta.aperture_fnumber}`,
+            mono: true,
+            provenance: p.aperture_fnumber,
+        });
+    }
+    if (meta.exposure_time) {
+        rows.push({
+            field: "exposure_time",
+            label: "Shutter Speed",
+            displayValue: `${meta.exposure_time} s`,
+            mono: true,
+            provenance: p.exposure_time,
+        });
+    }
+    if (meta.iso !== null) {
+        rows.push({
+            field: "iso",
+            label: "ISO",
+            displayValue: `ISO ${meta.iso}`,
+            mono: true,
+            provenance: p.iso,
+        });
+    }
+    if (meta.width !== null && meta.height !== null) {
+        rows.push({
+            field: "width",
+            label: "Dimensions",
+            displayValue: `${meta.width} × ${meta.height} px`,
+            mono: true,
+            provenance: p.width ?? p.height,
+        });
+    }
+    if (meta.orientation !== null) {
+        rows.push({
+            field: "orientation",
+            label: "Orientation",
+            displayValue: String(meta.orientation),
+            mono: true,
+            provenance: p.orientation,
+        });
+    }
+    if (meta.gps_latitude !== null && meta.gps_longitude !== null) {
+        const alt =
+            meta.gps_altitude_m !== null ? ` (${meta.gps_altitude_m} m)` : "";
+        rows.push({
+            field: "gps_latitude",
+            label: "GPS Coordinates",
+            displayValue: `${meta.gps_latitude.toFixed(6)}, ${meta.gps_longitude.toFixed(6)}${alt}`,
+            mono: true,
+            provenance: p.gps_latitude ?? p.gps_longitude,
+        });
+    }
+    if (meta.rating !== null) {
+        rows.push({
+            field: "rating",
+            label: "Rating",
+            displayValue: `${"★".repeat(meta.rating)}${"☆".repeat(Math.max(0, 5 - meta.rating))} (${meta.rating}/5)`,
+            provenance: p.rating,
+        });
+    }
+    if (meta.keywords && meta.keywords.length > 0) {
+        rows.push({
+            field: "keywords",
+            label: "Keywords",
+            displayValue: meta.keywords.join(", "),
+            provenance: p.keywords,
+        });
+    }
+
+    return rows;
 }
