@@ -231,6 +231,8 @@ Preservation should build on the deterministic catalogue rather than being respo
 
 # Phase 5 — Search and Collection Management
 
+**Completed (`v0.6.0`)**
+
 Once the catalogue contains substantial real-world data, build useful search and collection capabilities:
 
 ```text

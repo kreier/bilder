@@ -27,6 +27,7 @@ from ..metadata import (
     clear_manual_metadata,
     set_manual_metadata,
 )
+from .collections import create_collections_router
 from .inspector import create_inspector_router
 from .preservation import create_preservation_router
 from ..sources import (
@@ -623,6 +624,11 @@ def create_app(
             catalog_database_path=resolved_catalog_db,
             quarantine_dir=resolved_quarantine_dir,
             source_root_path=source_root_str,
+        )
+    )
+    application.include_router(
+        create_collections_router(
+            catalog_database_path=resolved_catalog_db,
         )
     )
 

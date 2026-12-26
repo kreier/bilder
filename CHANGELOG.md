@@ -4,6 +4,26 @@ All notable changes to Bilder are documented here.
 
 Bilder is in active early development. The changelog records development milestones, architectural freezes, and releases.
 
+## v0.6.0 — Phase 5 Structured Search, Timeline & Virtual Collections (2026-12-26)
+
+### Architecture & Schema (ADR 0004)
+- Adopted [ADR 0004: Phase 5 Search, Chronological Timeline & Virtual Collections](docs/decisions/0004-phase-5-search-collections.md).
+- Extended [`src/bilder/catalog.py`](src/bilder/catalog.py) backwards-compatibly with virtual collections (`collection`, `collection_photo`), structured tags (`tag`, `photo_tag`), and people (`person`, `photo_person`) — strictly referencing logical `photo_id` without modifying files on disk.
+
+### Search, Timeline, Collections & Safe Preview API
+- Implemented [`src/bilder/collections.py`](src/bilder/collections.py) and `/api/search*`, `/api/timeline`, `/api/collections*`, `/api/photos/{id}/tags*`, `/api/people`, `/api/photos/{id}/people*`, and `/api/photos/{id}/preview` in [`src/bilder/api/collections.py`](src/bilder/api/collections.py):
+  - Structured faceted search operating strictly on the SQLite catalogue across all 8 Phase 5 dimensions (`date`, `location`/GPS, `person`, `tag` + XMP keywords, `format`, `source`, `collection`, `state`) plus camera, minimum rating, sort order, and pagination.
+  - Chronological Year → Month timeline buckets with an undated bucket derived from reconciled `photo_metadata.captured_at`.
+  - Virtual collection CRUD, photo membership management, tags, and people management without ever moving, duplicating, or deleting files on the NAS.
+  - Safe read-only image preview streaming (`GET /api/photos/{id}/preview`) validated against registered `ScanRoot` boundaries, preferring JPEG companions for RAW+JPEG photos and returning `415` cleanly for RAW-only photos.
+
+### Web UI & Verification
+- Added reusable visual photo grid & lightbox component [`frontend/src/components/PhotoGallery.tsx`](frontend/src/components/PhotoGallery.tsx) with lazy read-only previews and inline Tags, People, and Virtual Collections editing.
+- Replaced placeholder views with full **Search** ([`frontend/src/pages/Search.tsx`](frontend/src/pages/Search.tsx)), **Timeline** ([`frontend/src/pages/Timeline.tsx`](frontend/src/pages/Timeline.tsx)), and **Collections** ([`frontend/src/pages/Collections.tsx`](frontend/src/pages/Collections.tsx)) pages.
+- Added comprehensive Stage 5 tests in [`tests/test_collections.py`](tests/test_collections.py).
+
+---
+
 ## v0.5.0 — Phase 4 Preservation, Approval-Gated Quarantine & Restore (2026-12-26)
 
 ### Architecture & Schema (ADR 0003)

@@ -44,6 +44,15 @@ PHASE4_TABLES = (
     "deleted_content_fingerprint",
 )
 
+PHASE5_TABLES = (
+    "collection",
+    "collection_photo",
+    "tag",
+    "photo_tag",
+    "person",
+    "photo_person",
+)
+
 VALID_PHOTO_STATUSES = frozenset({"active", "missing", "quarantined"})
 VALID_FILE_STATES = frozenset({"present", "missing", "excluded"})
 VALID_SCAN_RUN_STATUSES = frozenset(
@@ -317,7 +326,69 @@ CREATE TABLE IF NOT EXISTS deleted_content_fingerprint (
     UNIQUE(photo_id, sha256)
 );
 
--- Indexes for efficient Inspector, Scanner, Metadata, and Preservation navigation
+-- 15. Collection (virtual albums grouping logical Photos — ADR 0004)
+CREATE TABLE IF NOT EXISTS collection (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    name                TEXT NOT NULL UNIQUE,
+    description         TEXT,
+    cover_photo_id      INTEGER,
+    created_at          TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at          TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    FOREIGN KEY (cover_photo_id) REFERENCES photo(id) ON DELETE SET NULL
+);
+
+-- 16. CollectionPhoto (many-to-many membership — ADR 0004)
+CREATE TABLE IF NOT EXISTS collection_photo (
+    collection_id       INTEGER NOT NULL,
+    photo_id            INTEGER NOT NULL,
+    added_at            TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    PRIMARY KEY (collection_id, photo_id),
+    FOREIGN KEY (collection_id) REFERENCES collection(id) ON DELETE CASCADE,
+    FOREIGN KEY (photo_id) REFERENCES photo(id) ON DELETE RESTRICT
+);
+
+-- 17. Tag (structured tags — ADR 0004)
+CREATE TABLE IF NOT EXISTS tag (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    name                TEXT NOT NULL UNIQUE,
+    created_at          TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 18. PhotoTag (many-to-many tags on logical Photos — ADR 0004)
+CREATE TABLE IF NOT EXISTS photo_tag (
+    photo_id            INTEGER NOT NULL,
+    tag_id              INTEGER NOT NULL,
+    source              TEXT NOT NULL DEFAULT 'manual',
+    added_at            TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    PRIMARY KEY (photo_id, tag_id),
+    FOREIGN KEY (photo_id) REFERENCES photo(id) ON DELETE RESTRICT,
+    FOREIGN KEY (tag_id) REFERENCES tag(id) ON DELETE CASCADE
+);
+
+-- 19. Person (people directory — ADR 0004)
+CREATE TABLE IF NOT EXISTS person (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    name                TEXT NOT NULL UNIQUE,
+    notes               TEXT,
+    created_at          TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 20. PhotoPerson (many-to-many people on logical Photos — ADR 0004)
+CREATE TABLE IF NOT EXISTS photo_person (
+    photo_id            INTEGER NOT NULL,
+    person_id           INTEGER NOT NULL,
+    source              TEXT NOT NULL DEFAULT 'manual',
+    added_at            TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    PRIMARY KEY (photo_id, person_id),
+    FOREIGN KEY (photo_id) REFERENCES photo(id) ON DELETE RESTRICT,
+    FOREIGN KEY (person_id) REFERENCES person(id) ON DELETE CASCADE
+);
+
+-- Indexes for efficient Inspector, Scanner, Metadata, Preservation, and Search navigation
 CREATE INDEX IF NOT EXISTS idx_file_photo ON file(photo_id);
 CREATE INDEX IF NOT EXISTS idx_file_root ON file(scan_root_id);
 CREATE INDEX IF NOT EXISTS idx_file_version_file ON file_version(file_id);
@@ -340,6 +411,9 @@ CREATE INDEX IF NOT EXISTS idx_pres_op_photo ON preservation_operation(photo_id)
 CREATE INDEX IF NOT EXISTS idx_quarantine_state ON quarantine_item(state);
 CREATE INDEX IF NOT EXISTS idx_quarantine_photo ON quarantine_item(photo_id);
 CREATE INDEX IF NOT EXISTS idx_deleted_fp_sha256 ON deleted_content_fingerprint(sha256);
+CREATE INDEX IF NOT EXISTS idx_collection_photo_photo ON collection_photo(photo_id);
+CREATE INDEX IF NOT EXISTS idx_photo_tag_tag ON photo_tag(tag_id);
+CREATE INDEX IF NOT EXISTS idx_photo_person_person ON photo_person(person_id);
 """
 
 
@@ -433,6 +507,23 @@ def has_phase4_schema(connection: sqlite3.Connection) -> bool:
     return all(
         table in existing
         for table in (*PHASE2_TABLES, *PHASE3_TABLES, *PHASE4_TABLES)
+    )
+
+
+def has_phase5_schema(connection: sqlite3.Connection) -> bool:
+    """Return True if all Phase 2–5 tables exist."""
+
+    rows = connection.execute(
+        """
+        SELECT name
+        FROM sqlite_master
+        WHERE type = 'table'
+        """
+    ).fetchall()
+    existing = {row["name"] for row in rows}
+    return all(
+        table in existing
+        for table in (*PHASE2_TABLES, *PHASE3_TABLES, *PHASE4_TABLES, *PHASE5_TABLES)
     )
 
 

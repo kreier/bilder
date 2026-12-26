@@ -20,7 +20,7 @@ function resolveApiBaseUrl(): string {
     return baseUrl.replace(/\/+$/, "");
 }
 
-const API_BASE_URL = resolveApiBaseUrl();
+export const API_BASE_URL = resolveApiBaseUrl();
 
 // Static GitHub Pages builds opt into in-browser SQLite WASM via VITE_FORCE_WASM=true.
 export const FORCE_WASM = import.meta.env.VITE_FORCE_WASM === "true";
@@ -321,7 +321,7 @@ export async function getUpdateStatus(refresh = false): Promise<UpdateStatus> {
     if (FORCE_WASM) {
         return {
             repo: "kreier/bilder",
-            current_version: "0.5.0",
+            current_version: "0.6.0",
             latest_version: null,
             latest_tag: null,
             release_name: null,

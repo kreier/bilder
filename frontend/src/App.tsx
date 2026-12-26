@@ -3,13 +3,15 @@ import { useEffect, useState } from "react";
 import { getHealth } from "./api/client";
 import AppLayout, { type SectionId } from "./layouts/AppLayout";
 import Browse from "./pages/Browse";
+import Collections from "./pages/Collections";
 import Database from "./pages/Database";
 import Diagnostics from "./pages/Diagnostics";
 import Overview from "./pages/Overview";
-import PlaceholderPage from "./pages/PlaceholderPage";
 import Preservation from "./pages/Preservation";
 import Scans from "./pages/Scans";
+import Search from "./pages/Search";
 import System from "./pages/System";
+import Timeline from "./pages/Timeline";
 
 const VALID_SECTIONS = new Set<SectionId>([
     "overview",
@@ -37,7 +39,7 @@ function App() {
     const [activeSection, setActiveSection] = useState<SectionId>(() =>
         readSectionFromHash(),
     );
-    const [version, setVersion] = useState("0.5.0");
+    const [version, setVersion] = useState("0.6.0");
 
     useEffect(() => {
         const handleHashChange = () => {
@@ -83,47 +85,11 @@ function App() {
             case "preservation":
                 return <Preservation />;
             case "search":
-                return (
-                    <PlaceholderPage
-                        title="Search"
-                        subtitle="Structured search across the Bilder catalogue."
-                        stage="Planned — Stage 5"
-                        plannedItems={[
-                            "Filter by capture date, camera, lens, and file format",
-                            "Filter by source location, preservation state, and duplicates",
-                            "Search tags, people, locations, and collections",
-                        ]}
-                        onNavigate={navigate}
-                    />
-                );
+                return <Search />;
             case "timeline":
-                return (
-                    <PlaceholderPage
-                        title="Timeline"
-                        subtitle="Chronological browsing of cataloged photographs."
-                        stage="Planned — Stage 5"
-                        plannedItems={[
-                            "Year / month / day jump navigation across the archive",
-                            "Reconciled capture dates from EXIF, XMP, and filesystem provenance",
-                            "Thumbnail strip previews without touching canonical originals",
-                        ]}
-                        onNavigate={navigate}
-                    />
-                );
+                return <Timeline />;
             case "collections":
-                return (
-                    <PlaceholderPage
-                        title="Collections"
-                        subtitle="Curated albums and virtual groupings."
-                        stage="Planned — Stage 5"
-                        plannedItems={[
-                            "Organize logical Photos across folders without moving files on disk",
-                            "Track albums imported from external sources such as Apple Photos",
-                            "Review duplicate and derivative groupings before any storage action",
-                        ]}
-                        onNavigate={navigate}
-                    />
-                );
+                return <Collections />;
             case "scans":
                 return <Scans />;
             case "database":
