@@ -722,12 +722,12 @@ BILDER_SMB_PASSWORD=change-me`}
                             marginBottom: "20px",
                             border:
                                 estimateJob.status === "failed"
-                                    ? "1px solid #f28b82"
-                                    : "1px solid #dfe1e5",
+                                    ? "1px solid var(--err-border)"
+                                    : "1px solid var(--border)",
                             background:
                                 estimateJob.status === "failed"
                                     ? "var(--err-bg)"
-                                    : "#ffffff",
+                                    : "var(--bg-surface)",
                             fontSize: "14px",
                         }}
                     >

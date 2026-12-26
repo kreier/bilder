@@ -230,11 +230,11 @@ export function PhotoGallery({
                                     ...buttonStyle,
                                     background: selectMode
                                         ? "#2563eb"
-                                        : "#ffffff",
+                                        : "var(--bg-surface)",
                                     color: selectMode ? "#ffffff" : "var(--text-primary)",
                                     borderColor: selectMode
                                         ? "#2563eb"
-                                        : "#cbd5e1",
+                                        : "var(--border-strong)",
                                     fontSize: "12.5px",
                                     padding: "5px 11px",
                                 }}

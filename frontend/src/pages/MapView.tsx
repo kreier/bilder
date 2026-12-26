@@ -419,12 +419,12 @@ function MapView() {
                             onClick={() => setLayerMode("osm")}
                             style={{
                                 border: "none",
-                                borderRight: "1px solid #cbd5e1",
+                                borderRight: "1px solid var(--border-strong)",
                                 padding: "7px 12px",
                                 fontSize: "12.5px",
                                 fontWeight: layerMode === "osm" ? 700 : 500,
                                 background:
-                                    layerMode === "osm" ? "#2563eb" : "#ffffff",
+                                    layerMode === "osm" ? "#2563eb" : "var(--bg-surface)",
                                 color:
                                     layerMode === "osm" ? "#ffffff" : "var(--text-secondary)",
                                 cursor: "pointer",
@@ -443,11 +443,11 @@ function MapView() {
                                 background:
                                     layerMode === "offline"
                                         ? "#2563eb"
-                                        : "#ffffff",
+                                        : "var(--bg-surface)",
                                 color:
                                     layerMode === "offline"
                                         ? "#ffffff"
-                                        : "#334155",
+                                        : "var(--text-secondary)",
                                 cursor: "pointer",
                             }}
                         >
