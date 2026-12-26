@@ -173,14 +173,14 @@ function FileList({
                 />
 
                 {data && (
-                    <span style={{ fontSize: "13px", color: "#64748b" }}>
+                    <span style={{ fontSize: "13px", color: "var(--text-muted)" }}>
                         {data.total.toLocaleString()} physical file(s)
                     </span>
                 )}
             </div>
 
             {error && <ErrorBanner message={error} />}
-            {!error && !data && <p style={{ color: "#64748b" }}>Loading files…</p>}
+            {!error && !data && <p style={{ color: "var(--text-muted)" }}>Loading files…</p>}
             {!error && data && data.files.length === 0 && (
                 <EmptyState message="No physical Files match the current filter." />
             )}
@@ -337,7 +337,7 @@ function FileDetail({
     }
 
     if (!data) {
-        return <p style={{ color: "#64748b" }}>Loading File #{fileId}…</p>;
+        return <p style={{ color: "var(--text-muted)" }}>Loading File #{fileId}…</p>;
     }
 
     const { file, versions, sibling_files, promoted_from_finding, events } = data;
@@ -363,7 +363,7 @@ function FileDetail({
                         fontSize: "13.5px",
                     }}
                 >
-                    <dt style={{ color: "#64748b" }}>Logical Photo</dt>
+                    <dt style={{ color: "var(--text-muted)" }}>Logical Photo</dt>
                     <dd
                         style={{
                             margin: 0,
@@ -379,7 +379,7 @@ function FileDetail({
                         <StatusBadge value={file.photo_status} />
                     </dd>
 
-                    <dt style={{ color: "#64748b" }}>Scan Root</dt>
+                    <dt style={{ color: "var(--text-muted)" }}>Scan Root</dt>
                     <dd
                         style={{
                             margin: 0,
@@ -399,23 +399,23 @@ function FileDetail({
                                 onNavigate("scan-roots", file.scan_root_id)
                             }
                         />
-                        <code style={{ ...monoStyle, color: "#64748b" }}>
+                        <code style={{ ...monoStyle, color: "var(--text-muted)" }}>
                             {file.scan_root_path}
                         </code>
                     </dd>
 
-                    <dt style={{ color: "#64748b" }}>Tracked Path</dt>
+                    <dt style={{ color: "var(--text-muted)" }}>Tracked Path</dt>
                     <dd style={{ margin: 0, ...monoStyle, overflowWrap: "anywhere" }}>
                         {file.rel_path}
                     </dd>
 
-                    <dt style={{ color: "#64748b" }}>Filename</dt>
+                    <dt style={{ color: "var(--text-muted)" }}>Filename</dt>
                     <dd style={{ margin: 0, ...monoStyle }}>{file.filename}</dd>
 
-                    <dt style={{ color: "#64748b" }}>First Tracked</dt>
+                    <dt style={{ color: "var(--text-muted)" }}>First Tracked</dt>
                     <dd style={{ margin: 0 }}>{formatTimestamp(file.created_at)}</dd>
 
-                    <dt style={{ color: "#64748b" }}>Last Updated</dt>
+                    <dt style={{ color: "var(--text-muted)" }}>Last Updated</dt>
                     <dd style={{ margin: 0 }}>{formatTimestamp(file.updated_at)}</dd>
                 </dl>
             </section>
@@ -424,8 +424,8 @@ function FileDetail({
                 <section
                     style={{
                         ...cardStyle,
-                        background: "#eff6ff",
-                        borderColor: "#bfdbfe",
+                        background: "var(--accent-soft)",
+                        borderColor: "var(--accent-border)",
                     }}
                 >
                     <div
@@ -538,7 +538,7 @@ function FileDetail({
                                                         style={{
                                                             marginLeft: "6px",
                                                             fontSize: "12px",
-                                                            color: "#b45309",
+                                                            color: "var(--warn-fg)",
                                                         }}
                                                     >
                                                         ({delta})
@@ -549,7 +549,7 @@ function FileDetail({
                                                 style={{
                                                     ...tdStyle,
                                                     fontSize: "12.5px",
-                                                    color: "#475569",
+                                                    color: "var(--text-secondary)",
                                                     whiteSpace: "nowrap",
                                                 }}
                                             >
@@ -561,7 +561,7 @@ function FileDetail({
                                                 style={{
                                                     ...tdStyle,
                                                     fontSize: "12.5px",
-                                                    color: "#64748b",
+                                                    color: "var(--text-muted)",
                                                     whiteSpace: "nowrap",
                                                 }}
                                             >
@@ -601,7 +601,7 @@ function FileDetail({
                                 />
                                 <StatusBadge value={sib.state} />
                                 <code style={monoStyle}>{sib.rel_path}</code>
-                                <span style={{ color: "#64748b" }}>
+                                <span style={{ color: "var(--text-muted)" }}>
                                     {formatBytes(sib.current_size_bytes)}
                                 </span>
                             </div>

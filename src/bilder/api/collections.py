@@ -24,6 +24,7 @@ from ..collections import (
     delete_collection,
     get_map_clusters,
     get_map_photos,
+    get_overview_highlights,
     get_search_facets,
     get_timeline_buckets,
     list_collections,
@@ -140,6 +141,20 @@ def create_collections_router(
     @router.get("/search/facets")
     def api_search_facets() -> dict[str, Any]:
         return _run(get_search_facets)
+
+    @router.get("/overview/highlights")
+    def api_overview_highlights(
+        month_day: str | None = Query(default=None),
+        limit: int = Query(default=12, ge=1, le=24),
+    ) -> dict[str, Any]:
+        return _run(
+            lambda conn: get_overview_highlights(
+                conn,
+                catalog_database_path=catalog_database_path,
+                month_day=month_day,
+                limit=limit,
+            )
+        )
 
     @router.get("/timeline")
     def api_timeline() -> dict[str, Any]:
@@ -280,6 +295,25 @@ def create_collections_router(
                 return FileResponse(
                     thumb_path,
                     media_type=thumb_media,
+                    headers={"Cache-Control": "private, max-age=86400"},
+                )
+
+        if media_type == "image/heif" and size != "full":
+            # Fallback to cached medium thumbnail if thumb creation failed
+            cached_med = (
+                get_or_create_thumbnail(
+                    file_path,
+                    cache_dir=resolved_thumb_dir,
+                    file_version_id=file_version_id,
+                    size="medium",
+                )
+                if file_version_id is not None
+                else None
+            )
+            if cached_med is not None:
+                return FileResponse(
+                    cached_med[0],
+                    media_type=cached_med[1],
                     headers={"Cache-Control": "private, max-age=86400"},
                 )
 

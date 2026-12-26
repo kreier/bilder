@@ -30,6 +30,7 @@ PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 TIFF_BASED_EXTENSIONS = frozenset(
     {".tif", ".tiff", ".dng", ".nef", ".cr2", ".arw", ".orf", ".pef", ".srw"}
 )
+HEIF_EXTENSIONS = frozenset({".heic", ".heif"})
 JPEG_EXTENSIONS = frozenset({".jpg", ".jpeg"})
 
 EXIF_DATETIME_RE = re.compile(
@@ -490,7 +491,89 @@ def parse_xmp_xml(
             if 1 <= orient_val <= 8:
                 add_xmp("orientation", str(orient_val), orient_val, "tiff:Orientation")
 
+        # XMP GPS coordinates (e.g. "48,51.402N", "48,51,24.1N", or decimal "-33.8688")
+        lat_raw = _xmp_extract_text(desc, q("exif", "GPSLatitude"))
+        lon_raw = _xmp_extract_text(desc, q("exif", "GPSLongitude"))
+        lat_val = _parse_xmp_gps_coord(lat_raw)
+        lon_val = _parse_xmp_gps_coord(lon_raw)
+        if lat_val is not None and lon_val is not None:
+            add_xmp("gps_latitude", f"{lat_val:.6f}", lat_val, "exif:GPSLatitude")
+            add_xmp("gps_longitude", f"{lon_val:.6f}", lon_val, "exif:GPSLongitude")
+
+        alt_raw = _xmp_extract_text(desc, q("exif", "GPSAltitude"))
+        if alt_raw:
+            alt_val = _parse_xmp_rational_or_float(alt_raw)
+            if alt_val is not None:
+                alt_ref = _xmp_extract_text(desc, q("exif", "GPSAltitudeRef"))
+                if alt_ref == "1":
+                    alt_val = -abs(alt_val)
+                alt_r = round(alt_val, 1)
+                add_xmp("gps_altitude_m", str(alt_r), alt_r, "exif:GPSAltitude")
+
     return observations
+
+
+def _parse_xmp_rational_or_float(raw: str | None) -> float | None:
+    if not raw:
+        return None
+    s = raw.strip()
+    if "/" in s:
+        parts = s.split("/", 1)
+        try:
+            num, den = float(parts[0]), float(parts[1])
+            return num / den if den != 0 else None
+        except ValueError:
+            return None
+    try:
+        return float(s)
+    except ValueError:
+        return None
+
+
+def _parse_xmp_gps_coord(raw: str | None) -> float | None:
+    """Parse XMP exif:GPSLatitude / GPSLongitude in DMS ('48,51.4N') or decimal format."""
+
+    if not raw:
+        return None
+    s = raw.strip()
+    if not s:
+        return None
+
+    hemisphere = ""
+    if s[-1].upper() in {"N", "S", "E", "W"}:
+        hemisphere = s[-1].upper()
+        s = s[:-1].strip()
+
+    parts = [p.strip() for p in s.split(",") if p.strip()]
+    try:
+        if len(parts) == 1:
+            dec = float(parts[0])
+        elif len(parts) == 2:
+            deg = float(parts[0])
+            mins = float(parts[1])
+            dec = abs(deg) + mins / 60.0
+            if deg < 0:
+                dec = -dec
+        elif len(parts) >= 3:
+            deg = float(parts[0])
+            mins = float(parts[1])
+            secs = float(parts[2])
+            dec = abs(deg) + mins / 60.0 + secs / 3600.0
+            if deg < 0:
+                dec = -dec
+        else:
+            return None
+    except ValueError:
+        return None
+
+    if hemisphere in {"S", "W"}:
+        dec = -abs(dec)
+    elif hemisphere in {"N", "E"}:
+        dec = abs(dec)
+
+    if not (-180.0 <= dec <= 180.0):
+        return None
+    return round(dec, 6)
 
 
 def _extract_jpeg(path: Path) -> list[ExtractedObservation]:
@@ -721,6 +804,377 @@ def _extract_tiff_or_raw(path: Path) -> list[ExtractedObservation]:
     return parse_tiff_exif(header, container_label=f"tiff_{path.suffix.lower().lstrip('.')}")
 
 
+# ---------------------------------------------------------------------------
+# Pure-Python ISO-BMFF extractor for HEIC / HEIF (iPhone, Galaxy S24) & CR3
+# ---------------------------------------------------------------------------
+
+_CANON_CR3_UUID = bytes.fromhex("85c0b687820f11e08111f4ce462b6a48")
+
+
+def _iter_isobmff_boxes(
+    data: bytes,
+    start: int,
+    end: int,
+) -> list[tuple[bytes, int, int]]:
+    """Return list of (box_type, payload_start, box_end) within data[start:end]."""
+
+    boxes: list[tuple[bytes, int, int]] = []
+    pos = start
+    while pos + 8 <= end:
+        size, box_type = struct.unpack_from(">I4s", data, pos)
+        hdr_len = 8
+        if size == 1:
+            if pos + 16 > end:
+                break
+            size = struct.unpack_from(">Q", data, pos + 8)[0]
+            hdr_len = 16
+        elif size == 0:
+            size = end - pos
+        if size < hdr_len or pos + size > end:
+            break
+        boxes.append((box_type, pos + hdr_len, pos + size))
+        pos += size
+    return boxes
+
+
+def _read_uint_be(data: bytes, pos: int, nbytes: int) -> int:
+    if nbytes == 0:
+        return 0
+    return int.from_bytes(data[pos : pos + nbytes], "big")
+
+
+def _parse_heif_meta_box(
+    meta_data: bytes,
+    meta_start: int,
+    meta_end: int,
+) -> tuple[
+    set[int],
+    set[int],
+    dict[int, list[tuple[int, int, int]]],
+    tuple[int, int] | None,
+    bytes | None,
+]:
+    """Parse HEIF 'meta' FullBox returning (exif_ids, xmp_ids, item_extents, max_ispe, idat)."""
+
+    exif_ids: set[int] = set()
+    xmp_ids: set[int] = set()
+    # item_id -> list of (construction_method, offset, length)
+    extents_by_item: dict[int, list[tuple[int, int, int]]] = {}
+    max_ispe: tuple[int, int] | None = None
+    idat_payload: bytes | None = None
+
+    # FullBox header is 4 bytes (version + flags)
+    if meta_start + 4 > meta_end:
+        return exif_ids, xmp_ids, extents_by_item, max_ispe, idat_payload
+
+    for btype, bstart, bend in _iter_isobmff_boxes(meta_data, meta_start + 4, meta_end):
+        if btype == b"iinf" and bstart + 6 <= bend:
+            ver = meta_data[bstart]
+            if ver == 0:
+                entry_pos = bstart + 6
+            else:
+                if bstart + 8 > bend:
+                    continue
+                entry_pos = bstart + 8
+            for ctype, cstart, cend in _iter_isobmff_boxes(meta_data, entry_pos, bend):
+                if ctype != b"infe" or cstart + 8 > cend:
+                    continue
+                infe_ver = meta_data[cstart]
+                if infe_ver == 2 and cstart + 12 <= cend:
+                    item_id = struct.unpack_from(">H", meta_data, cstart + 4)[0]
+                    item_type = meta_data[cstart + 8 : cstart + 12]
+                    rest = meta_data[cstart + 12 : cend]
+                elif infe_ver == 3 and cstart + 14 <= cend:
+                    item_id = struct.unpack_from(">I", meta_data, cstart + 4)[0]
+                    item_type = meta_data[cstart + 10 : cstart + 14]
+                    rest = meta_data[cstart + 14 : cend]
+                else:
+                    continue
+                if item_type == b"Exif":
+                    exif_ids.add(item_id)
+                elif item_type == b"mime" and b"application/rdf+xml" in rest:
+                    xmp_ids.add(item_id)
+
+        elif btype == b"iloc" and bstart + 8 <= bend:
+            ver = meta_data[bstart]
+            sizes1 = meta_data[bstart + 4]
+            sizes2 = meta_data[bstart + 5]
+            offset_size = (sizes1 >> 4) & 0x0F
+            length_size = sizes1 & 0x0F
+            base_offset_size = (sizes2 >> 4) & 0x0F
+            index_size = (sizes2 & 0x0F) if ver in {1, 2} else 0
+            if max(offset_size, length_size, base_offset_size, index_size) > 8:
+                continue
+            pos = bstart + 6
+            if ver < 2:
+                if pos + 2 > bend:
+                    continue
+                item_count = struct.unpack_from(">H", meta_data, pos)[0]
+                pos += 2
+            elif ver == 2:
+                if pos + 4 > bend:
+                    continue
+                item_count = struct.unpack_from(">I", meta_data, pos)[0]
+                pos += 4
+            else:
+                continue
+
+            for _ in range(min(item_count, 4096)):
+                id_len = 4 if ver == 2 else 2
+                if pos + id_len > bend:
+                    break
+                item_id = _read_uint_be(meta_data, pos, id_len)
+                pos += id_len
+
+                construction_method = 0
+                if ver in {1, 2}:
+                    if pos + 2 > bend:
+                        break
+                    construction_method = struct.unpack_from(">H", meta_data, pos)[0] & 0x0F
+                    pos += 2
+
+                if pos + 2 + base_offset_size + 2 > bend:
+                    break
+                pos += 2  # data_reference_index
+                base_offset = _read_uint_be(meta_data, pos, base_offset_size)
+                pos += base_offset_size
+                extent_count = struct.unpack_from(">H", meta_data, pos)[0]
+                pos += 2
+
+                extents: list[tuple[int, int, int]] = []
+                for _ in range(min(extent_count, 64)):
+                    if pos + index_size + offset_size + length_size > bend:
+                        break
+                    pos += index_size
+                    ext_off = _read_uint_be(meta_data, pos, offset_size)
+                    pos += offset_size
+                    ext_len = _read_uint_be(meta_data, pos, length_size)
+                    pos += length_size
+                    if ext_len > 0:
+                        extents.append((construction_method, base_offset + ext_off, ext_len))
+                if extents:
+                    extents_by_item[item_id] = extents
+
+        elif btype == b"iprp":
+            for ptype, pstart, pend in _iter_isobmff_boxes(meta_data, bstart, bend):
+                if ptype != b"ipco":
+                    continue
+                for ctype, cstart, cend in _iter_isobmff_boxes(meta_data, pstart, pend):
+                    if ctype == b"ispe" and cstart + 12 <= cend:
+                        w, h = struct.unpack_from(">II", meta_data, cstart + 4)
+                        if w > 0 and h > 0:
+                            if max_ispe is None or (w * h > max_ispe[0] * max_ispe[1]):
+                                max_ispe = (w, h)
+
+        elif btype == b"idat":
+            idat_payload = meta_data[bstart:bend]
+
+    return exif_ids, xmp_ids, extents_by_item, max_ispe, idat_payload
+
+
+def _read_heif_item_bytes(
+    fh: Any,
+    file_size: int,
+    extents: list[tuple[int, int, int]],
+    idat_payload: bytes | None,
+    *,
+    max_bytes: int = 2 * 1024 * 1024,
+) -> bytes:
+    chunks: list[bytes] = []
+    total = 0
+    for method, offset, length in extents:
+        if length <= 0 or total + length > max_bytes:
+            break
+        if method == 0:
+            if offset < 0 or offset + length > file_size:
+                break
+            fh.seek(offset)
+            chunks.append(fh.read(length))
+            total += length
+        elif method == 1 and idat_payload is not None:
+            if offset < 0 or offset + length > len(idat_payload):
+                break
+            chunks.append(idat_payload[offset : offset + length])
+            total += length
+    return b"".join(chunks)
+
+
+def _extract_tiff_from_heif_exif_payload(payload: bytes) -> bytes | None:
+    """Locate the TIFF header inside a HEIF 'Exif' item payload (ISO/IEC 23008-12 Annex A.2.1)."""
+
+    if len(payload) < 12:
+        return None
+    tiff_offset = struct.unpack_from(">I", payload, 0)[0]
+    candidate_start = 4 + tiff_offset
+    if candidate_start + 8 <= len(payload):
+        cand = payload[candidate_start:]
+        if cand.startswith((b"II\x2a\x00", b"MM\x00\x2a")):
+            return cand
+        if cand.startswith(JPEG_EXIF_PREFIX):
+            return cand[len(JPEG_EXIF_PREFIX) :]
+
+    # Defensive fallback scan in case an encoder wrote an atypical Exif prefix
+    for marker in (JPEG_EXIF_PREFIX, b"II\x2a\x00", b"MM\x00\x2a"):
+        idx = payload.find(marker, 0, min(len(payload), 64))
+        if idx != -1:
+            return (
+                payload[idx + len(JPEG_EXIF_PREFIX) :]
+                if marker == JPEG_EXIF_PREFIX
+                else payload[idx:]
+            )
+    return None
+
+
+def _extract_heif(path: Path) -> list[ExtractedObservation]:
+    """Extract EXIF (including GPS), XMP, and dimensions from HEIC/HEIF files using stdlib."""
+
+    observations: list[ExtractedObservation] = []
+    file_size = path.stat().st_size
+    if file_size < 16:
+        return observations
+
+    with path.open("rb") as fh:
+        # Walk top-level ISO-BMFF boxes without reading media payloads ('mdat')
+        pos = 0
+        meta_bytes: bytes | None = None
+        while pos + 8 <= file_size:
+            fh.seek(pos)
+            hdr = fh.read(16)
+            if len(hdr) < 8:
+                break
+            size, btype = struct.unpack_from(">I4s", hdr, 0)
+            hdr_len = 8
+            if size == 1:
+                if len(hdr) < 16:
+                    break
+                size = struct.unpack_from(">Q", hdr, 8)[0]
+                hdr_len = 16
+            elif size == 0:
+                size = file_size - pos
+            if size < hdr_len or pos + size > file_size:
+                break
+
+            if btype == b"meta":
+                payload_size = size - hdr_len
+                if 4 <= payload_size <= 4 * 1024 * 1024:
+                    fh.seek(pos + hdr_len)
+                    meta_bytes = fh.read(payload_size)
+                break
+            pos += size
+
+        if not meta_bytes:
+            return observations
+
+        exif_ids, xmp_ids, extents_by_item, max_ispe, idat_payload = _parse_heif_meta_box(
+            meta_bytes, 0, len(meta_bytes)
+        )
+
+        for item_id in sorted(exif_ids):
+            extents = extents_by_item.get(item_id)
+            if not extents:
+                continue
+            payload = _read_heif_item_bytes(fh, file_size, extents, idat_payload)
+            tiff_bytes = _extract_tiff_from_heif_exif_payload(payload)
+            if tiff_bytes:
+                observations.extend(
+                    parse_tiff_exif(tiff_bytes, container_label="heif_exif")
+                )
+
+        for item_id in sorted(xmp_ids):
+            extents = extents_by_item.get(item_id)
+            if not extents:
+                continue
+            payload = _read_heif_item_bytes(fh, file_size, extents, idat_payload)
+            if payload:
+                observations.extend(
+                    parse_xmp_xml(payload, origin_evidence={"container": "heif_xmp"})
+                )
+
+    existing_fields = {obs.field_name for obs in observations}
+    if max_ispe is not None:
+        w, h = max_ispe
+        if "width" not in existing_fields:
+            observations.append(
+                ExtractedObservation(
+                    source_type="exif",
+                    field_name="width",
+                    value_text=str(w),
+                    value_json=w,
+                    evidence={"container": "heif_ispe"},
+                )
+            )
+        if "height" not in existing_fields:
+            observations.append(
+                ExtractedObservation(
+                    source_type="exif",
+                    field_name="height",
+                    value_text=str(h),
+                    value_json=h,
+                    evidence={"container": "heif_ispe"},
+                )
+            )
+    return observations
+
+
+def _extract_cr3(path: Path) -> list[ExtractedObservation]:
+    """Extract EXIF/GPS/XMP from Canon CR3 ISO-BMFF files via moov/uuid CMT1/CMT2/CMT4 boxes."""
+
+    observations: list[ExtractedObservation] = []
+    file_size = path.stat().st_size
+    if file_size < 16:
+        return observations
+
+    with path.open("rb") as fh:
+        pos = 0
+        while pos + 8 <= file_size:
+            fh.seek(pos)
+            hdr = fh.read(16)
+            if len(hdr) < 8:
+                break
+            size, btype = struct.unpack_from(">I4s", hdr, 0)
+            hdr_len = 8
+            if size == 1 and len(hdr) >= 16:
+                size = struct.unpack_from(">Q", hdr, 8)[0]
+                hdr_len = 16
+            elif size == 0:
+                size = file_size - pos
+            if size < hdr_len or pos + size > file_size:
+                break
+
+            if btype == b"moov" and (size - hdr_len) <= 8 * 1024 * 1024:
+                fh.seek(pos + hdr_len)
+                moov_bytes = fh.read(size - hdr_len)
+                for ctype, cstart, cend in _iter_isobmff_boxes(moov_bytes, 0, len(moov_bytes)):
+                    if ctype != b"uuid" or cend - cstart < 16:
+                        continue
+                    if moov_bytes[cstart : cstart + 16] != _CANON_CR3_UUID:
+                        continue
+                    for stype, sstart, send in _iter_isobmff_boxes(
+                        moov_bytes, cstart + 16, cend
+                    ):
+                        if stype in {b"CMT1", b"CMT2", b"CMT4"}:
+                            observations.extend(
+                                parse_tiff_exif(
+                                    moov_bytes[sstart:send],
+                                    container_label=f"cr3_{stype.decode('ascii').lower()}",
+                                )
+                            )
+                break
+            elif btype == b"uuid" and (size - hdr_len) <= 2 * 1024 * 1024:
+                fh.seek(pos + hdr_len)
+                uuid_bytes = fh.read(size - hdr_len)
+                if len(uuid_bytes) > 16 and b"<x:xmpmeta" in uuid_bytes[:128]:
+                    observations.extend(
+                        parse_xmp_xml(
+                            uuid_bytes[16:],
+                            origin_evidence={"container": "cr3_xmp"},
+                        )
+                    )
+            pos += size
+
+    return observations
+
+
 def find_xmp_sidecars(
     file_path: Path,
     *,
@@ -782,6 +1236,10 @@ def extract_file_metadata(
             observations.extend(_extract_webp(file_path))
         elif ext in TIFF_BASED_EXTENSIONS:
             observations.extend(_extract_tiff_or_raw(file_path))
+        elif ext in HEIF_EXTENSIONS:
+            observations.extend(_extract_heif(file_path))
+        elif ext == ".cr3":
+            observations.extend(_extract_cr3(file_path))
     except OSError:
         # Never fail a scan on unreadable/truncated metadata headers
         pass

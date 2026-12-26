@@ -16,6 +16,7 @@ import json
 import os
 import shutil
 import sqlite3
+import time
 from pathlib import Path
 from typing import Any
 
@@ -245,10 +246,16 @@ def classify_all_photos(
             f.rel_path,
             f.filename,
             f.state,
-            (SELECT fv.sha256 FROM file_version fv WHERE fv.file_id = f.id ORDER BY fv.id DESC LIMIT 1) AS latest_sha256,
-            (SELECT fv.size_bytes FROM file_version fv WHERE fv.file_id = f.id ORDER BY fv.id DESC LIMIT 1) AS latest_size_bytes
+            fv.sha256 AS latest_sha256,
+            fv.size_bytes AS latest_size_bytes
         FROM file f
         JOIN scan_root r ON r.id = f.scan_root_id
+        LEFT JOIN (
+            SELECT file_id, MAX(id) AS max_id
+            FROM file_version
+            GROUP BY file_id
+        ) lv ON lv.file_id = f.id
+        LEFT JOIN file_version fv ON fv.id = lv.max_id
         ORDER BY f.id ASC
         """
     ).fetchall()
@@ -468,18 +475,21 @@ def recommend_operation(
     sha256_before: str | None = None,
     reason: str,
     details: dict[str, Any] | None = None,
+    commit: bool = True,
+    validate_photo: bool = True,
 ) -> int:
     """Insert a new 'recommended' preservation operation (never auto-approved)."""
 
     if operation_type not in VALID_PRESERVATION_OP_TYPES:
         raise PreservationValidationError(f"Invalid operation_type: {operation_type}")
 
-    initialize_catalog(connection)
-    photo = connection.execute(
-        "SELECT id FROM photo WHERE id = ?", (photo_id,)
-    ).fetchone()
-    if photo is None:
-        raise PreservationNotFoundError(f"Photo #{photo_id} not found.")
+    if validate_photo:
+        initialize_catalog(connection)
+        photo = connection.execute(
+            "SELECT id FROM photo WHERE id = ?", (photo_id,)
+        ).fetchone()
+        if photo is None:
+            raise PreservationNotFoundError(f"Photo #{photo_id} not found.")
 
     now = utc_now()
     cursor = connection.execute(
@@ -513,7 +523,8 @@ def recommend_operation(
             now,
         ),
     )
-    connection.commit()
+    if commit:
+        connection.commit()
     return int(cursor.lastrowid)
 
 
@@ -524,6 +535,7 @@ def analyze_preservation_recommendations(
 ) -> dict[str, Any]:
     """Compare catalog state and create 'recommended' preservation operations (read-only on disk)."""
 
+    t0 = time.perf_counter()
     initialize_catalog(connection)
     roots = list_scan_root_roles(connection)
     canonical_roots = [r for r in roots if r["role"] == "canonical" and r["is_active"]]
@@ -531,6 +543,22 @@ def analyze_preservation_recommendations(
 
     classified, reappearances = classify_all_photos(connection)
     q_dir = _resolve_quarantine_dir(connection, explicit_dir=quarantine_dir)
+
+    # Preload open operations in one query to avoid per-candidate SQL lookups
+    open_ops: set[tuple[str, int, int | None]] = {
+        (
+            str(r["operation_type"]),
+            int(r["photo_id"]),
+            int(r["file_id"]) if r["file_id"] is not None else None,
+        )
+        for r in connection.execute(
+            """
+            SELECT operation_type, photo_id, file_id
+            FROM preservation_operation
+            WHERE status IN ('recommended', 'approved')
+            """
+        ).fetchall()
+    }
 
     created_ids: list[int] = []
     counts = {"preserve_to_nas": 0, "quarantine_file": 0, "restore_file": 0}
@@ -546,12 +574,9 @@ def analyze_preservation_recommendations(
             ]
             if ext_files:
                 src = ext_files[0]
-                if not _has_open_operation(
-                    connection,
-                    operation_type="preserve_to_nas",
-                    photo_id=pid,
-                    file_id=src["id"],
-                ):
+                op_key = ("preserve_to_nas", pid, int(src["id"]))
+                if op_key not in open_ops:
+                    open_ops.add(op_key)
                     src_root = root_path_by_id[src["scan_root_id"]]
                     canonical_root = canonical_roots[0]
                     src_abs = str(Path(src_root) / src["rel_path"])
@@ -575,6 +600,8 @@ def analyze_preservation_recommendations(
                             "target_scan_root_id": canonical_root["scan_root_id"],
                             "target_rel_path": f"preserved/{src['rel_path']}",
                         },
+                        commit=False,
+                        validate_photo=False,
                     )
                     created_ids.append(op_id)
                     counts["preserve_to_nas"] += 1
@@ -595,13 +622,10 @@ def analyze_preservation_recommendations(
                 if kept["root_role"] != "canonical":
                     continue
                 for redundant in copies[1:]:
-                    if _has_open_operation(
-                        connection,
-                        operation_type="quarantine_file",
-                        photo_id=pid,
-                        file_id=redundant["id"],
-                    ):
+                    op_key = ("quarantine_file", pid, int(redundant["id"]))
+                    if op_key in open_ops:
                         continue
+                    open_ops.add(op_key)
                     src_root = root_path_by_id[redundant["scan_root_id"]]
                     kept_root = root_path_by_id[kept["scan_root_id"]]
                     src_abs = str(Path(src_root) / redundant["rel_path"])
@@ -633,6 +657,8 @@ def analyze_preservation_recommendations(
                             "scan_root_label": redundant["scan_root_label"],
                             "rel_path": redundant["rel_path"],
                         },
+                        commit=False,
+                        validate_photo=False,
                     )
                     created_ids.append(op_id)
                     counts["quarantine_file"] += 1
@@ -648,12 +674,9 @@ def analyze_preservation_recommendations(
             if missing_canon and ext_present:
                 target_file = missing_canon[0]
                 backup_file = ext_present[0]
-                if not _has_open_operation(
-                    connection,
-                    operation_type="restore_file",
-                    photo_id=pid,
-                    file_id=target_file["id"],
-                ):
+                op_key = ("restore_file", pid, int(target_file["id"]))
+                if op_key not in open_ops:
+                    open_ops.add(op_key)
                     src_abs = str(
                         Path(root_path_by_id[backup_file["scan_root_id"]]) / backup_file["rel_path"]
                     )
@@ -673,15 +696,93 @@ def analyze_preservation_recommendations(
                             f"but a verified copy exists on external source File #{backup_file['id']}."
                         ),
                         details={"backup_file_id": backup_file["id"]},
+                        commit=False,
+                        validate_photo=False,
                     )
                     created_ids.append(op_id)
                     counts["restore_file"] += 1
 
+    if created_ids:
+        connection.commit()
+
+    elapsed_ms = int(round((time.perf_counter() - t0) * 1000))
     return {
         "created_count": len(created_ids),
         "created_operation_ids": created_ids,
         "by_type": counts,
         "previously_deleted_reappearances": len(reappearances),
+        "photos_evaluated": len(classified),
+        "elapsed_ms": elapsed_ms,
+    }
+
+
+def bulk_decide_operations(
+    connection: sqlite3.Connection,
+    *,
+    operation_ids: list[int],
+    action: str,
+    approved_by: str = "user",
+    note: str | None = None,
+) -> dict[str, Any]:
+    """Explicitly approve or reject multiple recommended preservation operations (never auto-executes)."""
+
+    if action not in {"approve", "reject"}:
+        raise PreservationValidationError("action must be 'approve' or 'reject'.")
+    unique_ids = sorted({int(i) for i in operation_ids if int(i) > 0})
+    if not unique_ids:
+        return {"action": action, "updated_count": 0, "skipped_count": 0}
+
+    initialize_catalog(connection)
+    now = utc_now()
+    actor = approved_by.strip() or "user"
+    updated = 0
+    skipped = 0
+
+    for op_id in unique_ids:
+        row = connection.execute(
+            "SELECT id, status, details_json FROM preservation_operation WHERE id = ?",
+            (op_id,),
+        ).fetchone()
+        if row is None or row["status"] != "recommended":
+            skipped += 1
+            continue
+        if action == "approve":
+            connection.execute(
+                """
+                UPDATE preservation_operation
+                SET status = 'approved',
+                    approved_by = ?,
+                    approved_at = ?,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (actor, now, now, op_id),
+            )
+        else:
+            details = _parse_json(row["details_json"])
+            if not isinstance(details, dict):
+                details = {}
+            if note and note.strip():
+                details["rejection_note"] = note.strip()
+            connection.execute(
+                """
+                UPDATE preservation_operation
+                SET status = 'rejected',
+                    details_json = ?,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (json.dumps(details, sort_keys=True), now, op_id),
+            )
+        updated += 1
+
+    if updated:
+        connection.commit()
+
+    return {
+        "action": action,
+        "updated_count": updated,
+        "skipped_count": skipped,
     }
 
 

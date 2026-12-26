@@ -172,6 +172,8 @@ export async function analyzePreservation(): Promise<{
     created_operation_ids: number[];
     by_type: Record<string, number>;
     previously_deleted_reappearances: number;
+    photos_evaluated?: number;
+    elapsed_ms?: number;
 }> {
     guardWasm();
     return apiRequest("/api/preservation/analyze", { method: "POST" });
@@ -179,12 +181,33 @@ export async function analyzePreservation(): Promise<{
 
 export async function getPreservationOperations(
     status?: string,
-): Promise<{ total: number; operations: PreservationOperation[] }> {
+    options?: { limit?: number; offset?: number },
+): Promise<{ total: number; limit: number; offset: number; operations: PreservationOperation[] }> {
     guardWasm();
-    const qs = status ? `?status=${encodeURIComponent(status)}` : "";
-    return apiRequest<{ total: number; operations: PreservationOperation[] }>(
+    const params = new URLSearchParams();
+    if (status) params.set("status", status);
+    if (options?.limit !== undefined) params.set("limit", String(options.limit));
+    if (options?.offset !== undefined) params.set("offset", String(options.offset));
+    const qs = params.toString() ? `?${params.toString()}` : "";
+    return apiRequest<{ total: number; limit: number; offset: number; operations: PreservationOperation[] }>(
         `/api/preservation/operations${qs}`,
     );
+}
+
+export async function bulkDecidePreservationOperations(
+    operationIds: number[],
+    action: "approve" | "reject",
+): Promise<{ action: string; updated_count: number; skipped_count: number }> {
+    guardWasm();
+    return apiRequest("/api/preservation/operations/bulk-decide", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+            operation_ids: operationIds,
+            action,
+            approved_by: "user",
+        }),
+    });
 }
 
 export async function approvePreservationOperation(

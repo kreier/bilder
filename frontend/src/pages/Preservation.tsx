@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import {
     analyzePreservation,
     approvePreservationOperation,
+    bulkDecidePreservationOperations,
     executePreservationOperation,
     getPreservationOperations,
     getPreservationPhotos,
@@ -19,6 +20,7 @@ import {
     type PreservationSummary,
     type QuarantineItem,
 } from "../api/preservation";
+import { getPhotoPreviewUrl } from "../api/collections";
 import {
     buttonStyle,
     cardStyle,
@@ -75,10 +77,23 @@ function shortenPath(
     return fullPath;
 }
 
+const OPS_PAGE_SIZE = 50;
+
+function estimateAnalyzeHint(totalPhotos: number): string {
+    if (totalPhotos <= 2000) return "usually < 1s";
+    if (totalPhotos <= 20000) return "typically ~1–3s";
+    const estSec = Math.max(2, Math.round(totalPhotos / 18000));
+    return `typically ~${estSec}–${estSec + 4}s for ${totalPhotos.toLocaleString()} photos`;
+}
+
 function Preservation() {
     const [tab, setTab] = useState<PreservationTab>("operations");
     const [summary, setSummary] = useState<PreservationSummary | null>(null);
     const [operations, setOperations] = useState<PreservationOperation[]>([]);
+    const [opsTotal, setOpsTotal] = useState(0);
+    const [opsOffset, setOpsOffset] = useState(0);
+    const [opPageInput, setOpPageInput] = useState("1");
+    const [checkedOpIds, setCheckedOpIds] = useState<number[]>([]);
     const [opStatusFilter, setOpStatusFilter] = useState("");
     const [photos, setPhotos] = useState<PreservationPhotoItem[]>([]);
     const [photoStateFilter, setPhotoStateFilter] = useState("");
@@ -86,6 +101,8 @@ function Preservation() {
     const [error, setError] = useState<string | null>(null);
     const [banner, setBanner] = useState<string | null>(null);
     const [busy, setBusy] = useState(false);
+    const [analyzing, setAnalyzing] = useState(false);
+    const [analyzeElapsedSec, setAnalyzeElapsedSec] = useState(0);
     const [dryRunResult, setDryRunResult] =
         useState<ExecuteOperationResponse | null>(null);
     const [reloadTick, setReloadTick] = useState(0);
@@ -127,21 +144,36 @@ function Preservation() {
     }, []);
 
     useEffect(() => {
+        if (!analyzing) {
+            setAnalyzeElapsedSec(0);
+            return;
+        }
+        const started = Date.now();
+        const timer = window.setInterval(() => {
+            setAnalyzeElapsedSec(Math.floor((Date.now() - started) / 1000));
+        }, 500);
+        return () => window.clearInterval(timer);
+    }, [analyzing]);
+
+    useEffect(() => {
         let active = true;
         Promise.all([
             getPreservationSummary(),
-            getPreservationOperations(opStatusFilter || undefined),
-            getPreservationPhotos(photoStateFilter || undefined),
+            getPreservationOperations(opStatusFilter || undefined, {
+                limit: OPS_PAGE_SIZE,
+                offset: opsOffset,
+            }),
             getQuarantineItems(),
         ])
-            .then(([sumRes, opsRes, photosRes, qRes]) => {
+            .then(([sumRes, opsRes, qRes]) => {
                 if (!active) {
                     return;
                 }
                 setError(null);
                 setSummary(sumRes);
                 setOperations(opsRes.operations);
-                setPhotos(photosRes.photos);
+                setOpsTotal(opsRes.total);
+                setCheckedOpIds([]);
                 setQuarantineItems(qRes.items);
             })
             .catch((err: unknown) => {
@@ -157,22 +189,79 @@ function Preservation() {
         return () => {
             active = false;
         };
-    }, [opStatusFilter, photoStateFilter, reloadTick]);
+    }, [opStatusFilter, opsOffset, reloadTick]);
+
+    useEffect(() => {
+        if (tab !== "photos") {
+            return;
+        }
+        let active = true;
+        getPreservationPhotos(photoStateFilter || undefined)
+            .then((photosRes) => {
+                if (active) {
+                    setPhotos(photosRes.photos);
+                }
+            })
+            .catch((err: unknown) => {
+                if (active) {
+                    setError(
+                        err instanceof Error
+                            ? err.message
+                            : "Could not load photos by preservation state.",
+                    );
+                }
+            });
+        return () => {
+            active = false;
+        };
+    }, [tab, photoStateFilter, reloadTick]);
 
     const handleAnalyze = async () => {
         setBusy(true);
+        setAnalyzing(true);
         setError(null);
         setBanner(null);
         try {
             const res = await analyzePreservation();
+            const durText =
+                typeof res.elapsed_ms === "number"
+                    ? ` in ${(res.elapsed_ms / 1000).toFixed(res.elapsed_ms >= 10000 ? 0 : 1)}s`
+                    : "";
+            const evalText =
+                typeof res.photos_evaluated === "number"
+                    ? ` across ${res.photos_evaluated.toLocaleString()} photo(s)`
+                    : "";
             setBanner(
                 res.created_count > 0
-                    ? `Analysis complete: created ${res.created_count} new recommendation(s) for review.`
-                    : "Analysis complete: no new preservation recommendations needed.",
+                    ? `Analysis complete${durText}${evalText}: created ${res.created_count.toLocaleString()} new recommendation(s) for review.`
+                    : `Analysis complete${durText}${evalText}: no new preservation recommendations needed.`,
             );
+            setOpsOffset(0);
             refresh();
         } catch (err: unknown) {
             setError(err instanceof Error ? err.message : "Analysis failed.");
+        } finally {
+            setAnalyzing(false);
+            setBusy(false);
+        }
+    };
+
+    const handleBulkDecide = async (action: "approve" | "reject") => {
+        if (checkedOpIds.length === 0) return;
+        setBusy(true);
+        setError(null);
+        setDryRunResult(null);
+        try {
+            const res = await bulkDecidePreservationOperations(checkedOpIds, action);
+            setBanner(
+                action === "approve"
+                    ? `Approved ${res.updated_count} selected operation(s). Run Dry Run before executing.`
+                    : `Rejected ${res.updated_count} selected operation(s).`,
+            );
+            setCheckedOpIds([]);
+            refresh();
+        } catch (err: unknown) {
+            setError(err instanceof Error ? err.message : "Bulk action failed.");
         } finally {
             setBusy(false);
         }
@@ -313,28 +402,89 @@ function Preservation() {
                         </h1>
                         <StatusBadge value="active" label="Approval-Gated" />
                     </div>
-                    <p style={{ marginTop: "8px", color: "#64748b", fontSize: "14.5px" }}>
+                    <p style={{ marginTop: "8px", color: "var(--text-muted)", fontSize: "14.5px" }}>
                         Maximum number of pictures on the NAS first — compare canonical
                         vs. external sources, review recommendations, quarantine safely,
                         and restore with SHA-256 verification.
                     </p>
                 </div>
 
-                <button
-                    type="button"
-                    onClick={() => void handleAnalyze()}
-                    disabled={busy}
+                <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: "4px" }}>
+                    <button
+                        type="button"
+                        onClick={() => void handleAnalyze()}
+                        disabled={busy}
+                        style={{
+                            ...buttonStyle,
+                            background: "#2563eb",
+                            color: "#ffffff",
+                            borderColor: "#1d4ed8",
+                            padding: "9px 16px",
+                        }}
+                    >
+                        {analyzing
+                            ? `Analyzing… (${analyzeElapsedSec}s)`
+                            : "Analyze & Recommend"}
+                    </button>
+                    {summary && (
+                        <span style={{ fontSize: "11.5px", color: "var(--text-muted)" }}>
+                            Read-only catalogue check · {estimateAnalyzeHint(summary.counts.total_photos)}
+                        </span>
+                    )}
+                </div>
+            </div>
+
+            {analyzing && (
+                <div
                     style={{
-                        ...buttonStyle,
-                        background: "#2563eb",
-                        color: "#ffffff",
-                        borderColor: "#1d4ed8",
-                        padding: "9px 16px",
+                        ...cardStyle,
+                        padding: "14px 18px",
+                        marginBottom: "18px",
+                        background: "var(--accent-soft)",
+                        borderColor: "var(--accent-border)",
+                        color: "var(--link)",
+                        fontSize: "13.5px",
                     }}
                 >
-                    {busy ? "Analyzing…" : "Analyze & Recommend"}
-                </button>
-            </div>
+                    <div
+                        style={{
+                            display: "flex",
+                            justifyContent: "space-between",
+                            alignItems: "center",
+                            gap: "12px",
+                            flexWrap: "wrap",
+                        }}
+                    >
+                        <strong>
+                            Evaluating catalogue preservation states &amp; exact SHA-256 duplicates…
+                        </strong>
+                        <span style={monoStyle}>
+                            Elapsed: {analyzeElapsedSec}s
+                            {summary
+                                ? ` · ${summary.counts.total_photos.toLocaleString()} photos`
+                                : ""}
+                        </span>
+                    </div>
+                    <div
+                        style={{
+                            marginTop: "8px",
+                            height: "6px",
+                            borderRadius: "999px",
+                            background: "var(--accent-border)",
+                            overflow: "hidden",
+                        }}
+                    >
+                        <div
+                            style={{
+                                width: `${Math.min(92, 18 + analyzeElapsedSec * 12)}%`,
+                                height: "100%",
+                                background: "#2563eb",
+                                transition: "width 400ms ease",
+                            }}
+                        />
+                    </div>
+                </div>
+            )}
 
             {error && <ErrorBanner message={error} />}
 
@@ -344,9 +494,9 @@ function Preservation() {
                         ...cardStyle,
                         padding: "12px 16px",
                         marginBottom: "18px",
-                        background: "#ecfdf5",
-                        borderColor: "#a7f3d0",
-                        color: "#065f46",
+                        background: "var(--ok-bg)",
+                        borderColor: "var(--ok-border)",
+                        color: "var(--ok-fg)",
                         fontSize: "13.5px",
                     }}
                 >
@@ -390,7 +540,7 @@ function Preservation() {
                                     cursor: "pointer",
                                 }}
                             >
-                                <div style={{ fontSize: "12px", color: "#64748b", fontWeight: 600 }}>
+                                <div style={{ fontSize: "12px", color: "var(--text-muted)", fontWeight: 600 }}>
                                     {label}
                                 </div>
                                 <div style={{ fontSize: "24px", fontWeight: 700, color, marginTop: "4px" }}>
@@ -405,9 +555,9 @@ function Preservation() {
                             style={{
                                 ...cardStyle,
                                 marginBottom: "18px",
-                                background: "#fffbeb",
-                                borderColor: "#fde68a",
-                                color: "#78350f",
+                                background: "var(--warn-bg)",
+                                borderColor: "var(--warn-border)",
+                                color: "var(--warn-fg)",
                                 fontSize: "13.5px",
                             }}
                         >
@@ -425,9 +575,9 @@ function Preservation() {
                             ...cardStyle,
                             padding: "11px 16px",
                             marginBottom: "18px",
-                            background: "#f8fafc",
+                            background: "var(--bg-subtle)",
                             fontSize: "13px",
-                            color: "#334155",
+                            color: "var(--text-secondary)",
                             display: "flex",
                             justifyContent: "space-between",
                             alignItems: "center",
@@ -452,7 +602,7 @@ function Preservation() {
                                 "Not configured (dry-run analysis & approvals work; set BILDER_QUARANTINE_DIR to execute quarantine moves)."
                             )}
                         </div>
-                        <div style={{ color: "#64748b" }}>
+                        <div style={{ color: "var(--text-muted)" }}>
                             Workflow: Discover → Compare → Recommend → Approve → Quarantine
                             → Verify
                         </div>
@@ -464,7 +614,7 @@ function Preservation() {
                             display: "flex",
                             gap: "4px",
                             flexWrap: "wrap",
-                            borderBottom: "1px solid #e2e8f0",
+                            borderBottom: "1px solid var(--border)",
                             marginBottom: "20px",
                             paddingBottom: "8px",
                         }}
@@ -502,8 +652,8 @@ function Preservation() {
                             style={{
                                 ...cardStyle,
                                 marginBottom: "18px",
-                                background: "#eff6ff",
-                                borderColor: "#bfdbfe",
+                                background: "var(--accent-soft)",
+                                borderColor: "var(--accent-border)",
                             }}
                         >
                             <div
@@ -514,7 +664,7 @@ function Preservation() {
                                     marginBottom: "8px",
                                 }}
                             >
-                                <strong style={{ color: "#1e3a8a" }}>
+                                <strong style={{ color: "var(--link)" }}>
                                     Dry-Run Verification Plan (Operation #
                                     {dryRunResult.operation.id} — no files modified)
                                 </strong>
@@ -530,25 +680,158 @@ function Preservation() {
                         </div>
                     )}
 
-                    {tab === "operations" && (
+                    {tab === "operations" && (() => {
+                        const recommendedOnPage = operations.filter(
+                            (o) => o.status === "recommended",
+                        );
+                        const allRecChecked =
+                            recommendedOnPage.length > 0 &&
+                            recommendedOnPage.every((o) =>
+                                checkedOpIds.includes(o.id),
+                            );
+                        const totalPages = Math.max(
+                            1,
+                            Math.ceil(opsTotal / OPS_PAGE_SIZE),
+                        );
+                        const currentPage =
+                            Math.floor(opsOffset / OPS_PAGE_SIZE) + 1;
+                        return (
                         <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
-                            <div style={{ display: "flex", gap: "10px", alignItems: "center" }}>
-                                <select
-                                    aria-label="Filter operations by status"
-                                    value={opStatusFilter}
-                                    onChange={(e) => setOpStatusFilter(e.target.value)}
-                                    style={inputStyle}
-                                >
-                                    <option value="">All statuses</option>
-                                    <option value="recommended">recommended</option>
-                                    <option value="approved">approved</option>
-                                    <option value="verified">verified</option>
-                                    <option value="rejected">rejected</option>
-                                    <option value="failed">failed</option>
-                                </select>
-                                <span style={{ fontSize: "13px", color: "#64748b" }}>
-                                    {operations.length} operation(s)
-                                </span>
+                            <div
+                                style={{
+                                    display: "flex",
+                                    gap: "10px",
+                                    alignItems: "center",
+                                    justifyContent: "space-between",
+                                    flexWrap: "wrap",
+                                }}
+                            >
+                                <div style={{ display: "flex", gap: "10px", alignItems: "center", flexWrap: "wrap" }}>
+                                    <select
+                                        aria-label="Filter operations by status"
+                                        value={opStatusFilter}
+                                        onChange={(e) => {
+                                            setOpStatusFilter(e.target.value);
+                                            setOpsOffset(0);
+                                            setOpPageInput("1");
+                                        }}
+                                        style={inputStyle}
+                                    >
+                                        <option value="">All statuses</option>
+                                        <option value="recommended">recommended</option>
+                                        <option value="approved">approved</option>
+                                        <option value="verified">verified</option>
+                                        <option value="rejected">rejected</option>
+                                        <option value="failed">failed</option>
+                                    </select>
+                                    <span style={{ fontSize: "13px", color: "var(--text-muted)" }}>
+                                        Showing {operations.length} of {opsTotal.toLocaleString()} operation(s)
+                                    </span>
+                                    {recommendedOnPage.length > 0 && (
+                                        <label
+                                            style={{
+                                                display: "inline-flex",
+                                                alignItems: "center",
+                                                gap: "6px",
+                                                fontSize: "12.5px",
+                                                color: "var(--text-secondary)",
+                                                cursor: "pointer",
+                                            }}
+                                        >
+                                            <input
+                                                type="checkbox"
+                                                checked={allRecChecked}
+                                                onChange={(e) =>
+                                                    setCheckedOpIds(
+                                                        e.target.checked
+                                                            ? recommendedOnPage.map((o) => o.id)
+                                                            : [],
+                                                    )
+                                                }
+                                            />
+                                            Select page ({recommendedOnPage.length})
+                                        </label>
+                                    )}
+                                    {checkedOpIds.length > 0 && (
+                                        <>
+                                            <button
+                                                type="button"
+                                                disabled={busy}
+                                                onClick={() => void handleBulkDecide("approve")}
+                                                style={{
+                                                    ...buttonStyle,
+                                                    background: "var(--ok-bg)",
+                                                    borderColor: "var(--ok-border)",
+                                                    color: "var(--ok-fg)",
+                                                    padding: "5px 10px",
+                                                    fontSize: "12.5px",
+                                                }}
+                                            >
+                                                Approve Selected ({checkedOpIds.length})
+                                            </button>
+                                            <button
+                                                type="button"
+                                                disabled={busy}
+                                                onClick={() => void handleBulkDecide("reject")}
+                                                style={{
+                                                    ...buttonStyle,
+                                                    padding: "5px 10px",
+                                                    fontSize: "12.5px",
+                                                }}
+                                            >
+                                                Reject Selected
+                                            </button>
+                                        </>
+                                    )}
+                                </div>
+
+                                {opsTotal > OPS_PAGE_SIZE && (
+                                    <div style={{ display: "flex", gap: "6px", alignItems: "center", fontSize: "12.5px" }}>
+                                        <button
+                                            type="button"
+                                            disabled={opsOffset === 0}
+                                            onClick={() => {
+                                                const next = Math.max(0, opsOffset - OPS_PAGE_SIZE);
+                                                setOpsOffset(next);
+                                                setOpPageInput(String(Math.floor(next / OPS_PAGE_SIZE) + 1));
+                                            }}
+                                            style={{ ...buttonStyle, padding: "4px 10px", fontSize: "12px" }}
+                                        >
+                                            ← Prev
+                                        </button>
+                                        <span style={{ color: "var(--text-secondary)" }}>
+                                            Page {currentPage} / {totalPages}
+                                        </span>
+                                        <input
+                                            type="number"
+                                            min={1}
+                                            max={totalPages}
+                                            value={opPageInput}
+                                            onChange={(e) => setOpPageInput(e.target.value)}
+                                            onKeyDown={(e) => {
+                                                if (e.key === "Enter") {
+                                                    const p = Math.min(totalPages, Math.max(1, Number(opPageInput) || 1));
+                                                    setOpsOffset((p - 1) * OPS_PAGE_SIZE);
+                                                    setOpPageInput(String(p));
+                                                }
+                                            }}
+                                            style={{ ...inputStyle, width: "62px", padding: "3px 6px", fontSize: "12px" }}
+                                            aria-label="Jump to operations page"
+                                        />
+                                        <button
+                                            type="button"
+                                            disabled={opsOffset + OPS_PAGE_SIZE >= opsTotal}
+                                            onClick={() => {
+                                                const next = opsOffset + OPS_PAGE_SIZE;
+                                                setOpsOffset(next);
+                                                setOpPageInput(String(Math.floor(next / OPS_PAGE_SIZE) + 1));
+                                            }}
+                                            style={{ ...buttonStyle, padding: "4px 10px", fontSize: "12px" }}
+                                        >
+                                            Next →
+                                        </button>
+                                    </div>
+                                )}
                             </div>
 
                             {operations.length === 0 ? (
@@ -620,7 +903,23 @@ function Preservation() {
                                             {operations.map((op) => (
                                                 <tr key={op.id}>
                                                     <td style={{ ...tdStyle, ...monoStyle }}>
-                                                        #{op.id}
+                                                        <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                                                            {op.status === "recommended" && (
+                                                                <input
+                                                                    type="checkbox"
+                                                                    aria-label={`Select operation #${op.id}`}
+                                                                    checked={checkedOpIds.includes(op.id)}
+                                                                    onChange={(e) =>
+                                                                        setCheckedOpIds((prev) =>
+                                                                            e.target.checked
+                                                                                ? [...prev, op.id]
+                                                                                : prev.filter((id) => id !== op.id),
+                                                                        )
+                                                                    }
+                                                                />
+                                                            )}
+                                                            <span>#{op.id}</span>
+                                                        </div>
                                                     </td>
                                                     <td style={tdStyle}>
                                                         <StatusBadge value={op.operation_type} />
@@ -640,34 +939,56 @@ function Preservation() {
                                                         />
                                                     </td>
                                                     <td style={tdStyle}>
-                                                        <div style={{ marginBottom: "4px" }}>
-                                                            <a
-                                                                href={`#/database/photos/${op.photo_id}`}
-                                                                style={{
-                                                                    color: "#1d4ed8",
-                                                                    fontWeight: 600,
-                                                                    textDecoration: "none",
+                                                        <div style={{ display: "flex", gap: "10px", alignItems: "flex-start" }}>
+                                                            <img
+                                                                src={getPhotoPreviewUrl(op.photo_id, "thumb")}
+                                                                alt={`Photo #${op.photo_id}`}
+                                                                loading="lazy"
+                                                                decoding="async"
+                                                                onError={(e) => {
+                                                                    e.currentTarget.style.display = "none";
                                                                 }}
-                                                            >
-                                                                Photo #{op.photo_id}
-                                                            </a>
-                                                            {op.file_id && (
-                                                                <>
-                                                                    {" · "}
+                                                                style={{
+                                                                    width: "56px",
+                                                                    height: "44px",
+                                                                    objectFit: "cover",
+                                                                    borderRadius: "6px",
+                                                                    border: "1px solid var(--border-strong)",
+                                                                    background: "#0f172a",
+                                                                    flexShrink: 0,
+                                                                }}
+                                                            />
+                                                            <div style={{ minWidth: 0 }}>
+                                                                <div style={{ marginBottom: "4px" }}>
                                                                     <a
-                                                                        href={`#/database/files/${op.file_id}`}
+                                                                        href={`#/database/photos/${op.photo_id}`}
                                                                         style={{
-                                                                            color: "#475569",
+                                                                            color: "var(--link)",
+                                                                            fontWeight: 600,
                                                                             textDecoration: "none",
                                                                         }}
                                                                     >
-                                                                        File #{op.file_id}
+                                                                        Photo #{op.photo_id}
                                                                     </a>
-                                                                </>
-                                                            )}
-                                                        </div>
-                                                        <div style={{ fontSize: "12.5px", color: "#475569" }}>
-                                                            {op.reason}
+                                                                    {op.file_id && (
+                                                                        <>
+                                                                            {" · "}
+                                                                            <a
+                                                                                href={`#/database/files/${op.file_id}`}
+                                                                                style={{
+                                                                                    color: "var(--text-secondary)",
+                                                                                    textDecoration: "none",
+                                                                                }}
+                                                                            >
+                                                                                File #{op.file_id}
+                                                                            </a>
+                                                                        </>
+                                                                    )}
+                                                                </div>
+                                                                <div style={{ fontSize: "12.5px", color: "var(--text-secondary)" }}>
+                                                                    {op.reason}
+                                                                </div>
+                                                            </div>
                                                         </div>
                                                     </td>
                                                     <td style={{ ...tdStyle, ...monoStyle, fontSize: "12px", overflowWrap: "anywhere" }}>
@@ -681,9 +1002,9 @@ function Preservation() {
                                                                             display: "inline-block",
                                                                             padding: "1px 6px",
                                                                             borderRadius: "4px",
-                                                                            background: "#ecfdf5",
-                                                                            color: "#047857",
-                                                                            border: "1px solid #a7f3d0",
+                                                                            background: "var(--ok-bg)",
+                                                                            color: "var(--ok-fg)",
+                                                                            border: "1px solid var(--ok-border)",
                                                                             fontWeight: 700,
                                                                             marginRight: "6px",
                                                                         }}
@@ -693,7 +1014,7 @@ function Preservation() {
                                                                     <a
                                                                         href={`#/database/files/${String(op.details.kept_file_id)}`}
                                                                         title={op.details.kept_path}
-                                                                        style={{ color: "#047857", textDecoration: "none" }}
+                                                                        style={{ color: "var(--ok-fg)", textDecoration: "none" }}
                                                                     >
                                                                         {shortenPath(
                                                                             op.details.kept_path,
@@ -707,9 +1028,9 @@ function Preservation() {
                                                                             display: "inline-block",
                                                                             padding: "1px 6px",
                                                                             borderRadius: "4px",
-                                                                            background: "#fffbeb",
-                                                                            color: "#b45309",
-                                                                            border: "1px solid #fde68a",
+                                                                            background: "var(--warn-bg)",
+                                                                            color: "var(--warn-fg)",
+                                                                            border: "1px solid var(--warn-border)",
                                                                             fontWeight: 700,
                                                                             marginRight: "6px",
                                                                         }}
@@ -724,7 +1045,7 @@ function Preservation() {
                                                                     </span>
                                                                 </div>
                                                                 {op.target_path && (
-                                                                    <div style={{ color: "#64748b", fontSize: "11.5px" }}>
+                                                                    <div style={{ color: "var(--text-muted)", fontSize: "11.5px" }}>
                                                                         Destination: {op.target_path}
                                                                     </div>
                                                                 )}
@@ -752,7 +1073,7 @@ function Preservation() {
                                                             </>
                                                         )}
                                                         {op.sha256_after && (
-                                                            <div style={{ color: "#047857", marginTop: "4px" }}>
+                                                            <div style={{ color: "var(--ok-fg)", marginTop: "4px" }}>
                                                                 Verified: {shortHash(op.sha256_after)}
                                                             </div>
                                                         )}
@@ -771,9 +1092,9 @@ function Preservation() {
                                                                                 }
                                                                                 style={{
                                                                                     ...buttonStyle,
-                                                                                    background: "#eff6ff",
-                                                                                    borderColor: "#bfdbfe",
-                                                                                    color: "#1d4ed8",
+                                                                                    background: "var(--accent-soft)",
+                                                                                    borderColor: "var(--accent-border)",
+                                                                                    color: "var(--link)",
                                                                                     padding: "4px 9px",
                                                                                     fontSize: "12px",
                                                                                 }}
@@ -786,9 +1107,9 @@ function Preservation() {
                                                                         onClick={() => void handleApprove(op.id)}
                                                                         style={{
                                                                             ...buttonStyle,
-                                                                            background: "#ecfdf5",
-                                                                            borderColor: "#a7f3d0",
-                                                                            color: "#047857",
+                                                                            background: "var(--ok-bg)",
+                                                                            borderColor: "var(--ok-border)",
+                                                                            color: "var(--ok-fg)",
                                                                             padding: "4px 9px",
                                                                             fontSize: "12px",
                                                                         }}
@@ -846,7 +1167,8 @@ function Preservation() {
                                 </div>
                             )}
                         </div>
-                    )}
+                        );
+                    })()}
 
                     {tab === "photos" && (
                         <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
@@ -865,7 +1187,7 @@ function Preservation() {
                                     <option value="restorable">restorable</option>
                                     <option value="deleted">deleted</option>
                                 </select>
-                                <span style={{ fontSize: "13px", color: "#64748b" }}>
+                                <span style={{ fontSize: "13px", color: "var(--text-muted)" }}>
                                     {photos.length} photo(s)
                                 </span>
                             </div>
@@ -892,7 +1214,7 @@ function Preservation() {
                                                         <a
                                                             href={`#/database/photos/${p.photo_id}`}
                                                             style={{
-                                                                color: "#1d4ed8",
+                                                                color: "var(--link)",
                                                                 fontWeight: 600,
                                                                 textDecoration: "none",
                                                             }}
@@ -1062,11 +1384,11 @@ function Preservation() {
                                                     </td>
                                                     <td style={tdStyle}>
                                                         <div>{formatBytes(q.size_bytes)}</div>
-                                                        <code style={{ ...monoStyle, fontSize: "11.5px", color: "#64748b" }}>
+                                                        <code style={{ ...monoStyle, fontSize: "11.5px", color: "var(--text-muted)" }}>
                                                             {shortHash(q.sha256)}
                                                         </code>
                                                     </td>
-                                                    <td style={{ ...tdStyle, fontSize: "12px", color: "#64748b" }}>
+                                                    <td style={{ ...tdStyle, fontSize: "12px", color: "var(--text-muted)" }}>
                                                         {formatTimestamp(q.quarantined_at)}
                                                     </td>
                                                     <td style={tdStyle}>

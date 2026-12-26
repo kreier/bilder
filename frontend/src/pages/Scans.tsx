@@ -24,7 +24,7 @@ function Scans() {
                 <h1 style={{ margin: 0, fontSize: "32px", lineHeight: 1.2 }}>
                     Scans
                 </h1>
-                <p style={{ marginTop: "8px", color: "#5f6368" }}>
+                <p style={{ marginTop: "8px", color: "var(--text-muted)" }}>
                     Recorded scan sessions stored in the SQLite catalogue.
                 </p>
             </div>
@@ -34,8 +34,8 @@ function Scans() {
                     style={{
                         padding: "14px 16px",
                         borderRadius: "8px",
-                        background: "#fce8e6",
-                        color: "#a50e0e",
+                        background: "var(--err-bg)",
+                        color: "var(--err-fg)",
                     }}
                 >
                     {error}
@@ -47,11 +47,11 @@ function Scans() {
             {!error && scans !== null && scans.length === 0 && (
                 <div
                     style={{
-                        background: "#ffffff",
+                        background: "var(--bg-surface)",
                         border: "1px dashed #c4c7c5",
                         borderRadius: "10px",
                         padding: "28px",
-                        color: "#5f6368",
+                        color: "var(--text-muted)",
                         fontSize: "14px",
                     }}
                 >
@@ -64,8 +64,8 @@ function Scans() {
             {!error && scans !== null && scans.length > 0 && (
                 <div
                     style={{
-                        background: "#ffffff",
-                        border: "1px solid #dfe1e5",
+                        background: "var(--bg-surface)",
+                        border: "1px solid var(--border)",
                         borderRadius: "10px",
                         overflowX: "auto",
                     }}
@@ -80,9 +80,9 @@ function Scans() {
                         <thead>
                             <tr
                                 style={{
-                                    borderBottom: "1px solid #dfe1e5",
+                                    borderBottom: "1px solid var(--border)",
                                     textAlign: "left",
-                                    color: "#5f6368",
+                                    color: "var(--text-muted)",
                                     fontSize: "12px",
                                     textTransform: "uppercase",
                                     letterSpacing: "0.04em",
@@ -105,14 +105,14 @@ function Scans() {
                                 <tr
                                     key={scan.id}
                                     style={{
-                                        borderBottom: "1px solid #f1f3f4",
+                                        borderBottom: "1px solid var(--border-subtle)",
                                     }}
                                 >
                                     <td style={{ padding: "12px 16px" }}>
                                         <a
                                             href={`#/database/scan-runs/${scan.id}`}
                                             style={{
-                                                color: "#1d4ed8",
+                                                color: "var(--link)",
                                                 fontWeight: 600,
                                                 textDecoration: "none",
                                             }}

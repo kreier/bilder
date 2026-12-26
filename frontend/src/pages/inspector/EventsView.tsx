@@ -185,7 +185,7 @@ export function EventsView({
                 )}
 
                 {data && (
-                    <span style={{ fontSize: "13px", color: "#64748b" }}>
+                    <span style={{ fontSize: "13px", color: "var(--text-muted)" }}>
                         {data.total.toLocaleString()} event(s)
                     </span>
                 )}
@@ -193,7 +193,7 @@ export function EventsView({
 
             {error && <ErrorBanner message={error} />}
             {!error && !data && (
-                <p style={{ color: "#64748b" }}>Loading audit events…</p>
+                <p style={{ color: "var(--text-muted)" }}>Loading audit events…</p>
             )}
             {!error && data && (
                 <EventTable events={data.events} onNavigate={onNavigate} />

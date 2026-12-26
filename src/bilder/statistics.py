@@ -8,12 +8,106 @@ from __future__ import annotations
 
 import json
 import os
+import platform
+import re
 import sqlite3
+import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from . import __version__
 from .catalog import catalog_counts, initialize_catalog
-from .thumbnails import get_thumbnail_cache_stats
+from .perceptual import pillow_available
+from .thumbnails import get_thumbnail_cache_stats, heif_supported
+
+_BAD_CHAR_RE = re.compile(r"[\uFFFD\x00-\x1F\x7F]")
+_WHITESPACE_RE = re.compile(r"\s+")
+_DUP_BRAND_RE = re.compile(r"^([A-Za-z0-9-]+)\s+\1\b\s*", re.IGNORECASE)
+
+
+def normalize_camera_name(raw_name: str) -> str:
+    """Clean noisy EXIF camera strings (inspired by photo-gc) without losing model specificity."""
+
+    s = str(raw_name or "")
+    bad_match = _BAD_CHAR_RE.search(s)
+    if bad_match:
+        s = s[: bad_match.start()]
+    s = _WHITESPACE_RE.sub(" ", s).strip()
+    if not s:
+        return "Unknown"
+
+    s = re.sub(
+        r"^CASIO\s+COMPUTER(?:\s+CO\.?,?\s*L(?:T(?:D\.?)?)?)?\s*",
+        "CASIO ",
+        s,
+        flags=re.IGNORECASE,
+    )
+    s = re.sub(r"^PENTAX\s+Corporation\s*", "PENTAX ", s, flags=re.IGNORECASE)
+    s = re.sub(
+        r"^OLYMPUS\s+(?:IMAGING\s+CORP\.?|OPTICAL\s+CO\.?,?\s*L(?:T(?:D\.?)?)?|CORPORATION)\s*",
+        "OLYMPUS ",
+        s,
+        flags=re.IGNORECASE,
+    )
+    s = re.sub(
+        r"^EASTMAN\s+KODAK\s+COMPANY\s*", "KODAK ", s, flags=re.IGNORECASE
+    )
+    s = re.sub(r"^NIKON\s+CORPORATION\s*", "NIKON ", s, flags=re.IGNORECASE)
+    s = re.sub(
+        r"^SANYO\s+Electric\s+Co\.?,?\s*Ltd\.?\s*",
+        "SANYO ",
+        s,
+        flags=re.IGNORECASE,
+    )
+    s = re.sub(r"^samsung\b", "Samsung", s, flags=re.IGNORECASE)
+    s = _WHITESPACE_RE.sub(" ", s).strip()
+    s = _DUP_BRAND_RE.sub(r"\1 ", s)
+    return _WHITESPACE_RE.sub(" ", s).strip() or "Unknown"
+
+
+def _aggregate_normalized_models(
+    rows: list[sqlite3.Row],
+    col: str,
+    *,
+    normalize: bool,
+) -> tuple[list[dict[str, Any]], int, int]:
+    """Return (sorted_items, distinct_normalized_count, distinct_raw_count)."""
+
+    raw_distinct = len(rows)
+    if not normalize:
+        items = [
+            {"name": str(r[col]), "count": int(r["count"]), "raw_names": [str(r[col])]}
+            for r in rows
+        ]
+        items.sort(key=lambda item: (-item["count"], item["name"].lower()))
+        return items, len(items), raw_distinct
+
+    totals: dict[str, int] = {}
+    display: dict[str, str] = {}
+    raw_map: dict[str, list[str]] = {}
+    for r in rows:
+        raw_val = str(r[col])
+        cnt = int(r["count"])
+        cleaned = normalize_camera_name(raw_val)
+        key = cleaned.lower()
+        if key not in display:
+            display[key] = cleaned
+        totals[key] = totals.get(key, 0) + cnt
+        bucket = raw_map.setdefault(key, [])
+        if raw_val not in bucket:
+            bucket.append(raw_val)
+
+    items = [
+        {
+            "name": display[k],
+            "count": totals[k],
+            "raw_names": raw_map[k],
+        }
+        for k in totals
+    ]
+    items.sort(key=lambda item: (-item["count"], item["name"].lower()))
+    return items, len(items), raw_distinct
 
 
 def get_archive_statistics(
@@ -96,40 +190,40 @@ def get_archive_statistics(
         ).fetchall()
     ]
 
-    # Top cameras & lenses
-    cameras = [
-        {"name": str(r["camera_model"]), "count": int(r["count"])}
-        for r in connection.execute(
-            """
-            SELECT pm.camera_model, COUNT(*) AS count
-            FROM photo_metadata pm
-            JOIN photo p ON p.id = pm.photo_id
-            WHERE p.status = 'active'
-              AND pm.camera_model IS NOT NULL
-              AND pm.camera_model != ''
-            GROUP BY pm.camera_model
-            ORDER BY count DESC, pm.camera_model ASC
-            LIMIT 25
-            """
-        ).fetchall()
-    ]
+    # Top cameras & lenses (normalized with full distinct totals)
+    camera_rows = connection.execute(
+        """
+        SELECT pm.camera_model, COUNT(*) AS count
+        FROM photo_metadata pm
+        JOIN photo p ON p.id = pm.photo_id
+        WHERE p.status = 'active'
+          AND pm.camera_model IS NOT NULL
+          AND pm.camera_model != ''
+        GROUP BY pm.camera_model
+        ORDER BY count DESC, pm.camera_model ASC
+        """
+    ).fetchall()
+    cameras_all, cameras_total_distinct, cameras_total_raw_distinct = (
+        _aggregate_normalized_models(camera_rows, "camera_model", normalize=True)
+    )
+    cameras = cameras_all[:25]
 
-    lenses = [
-        {"name": str(r["lens_model"]), "count": int(r["count"])}
-        for r in connection.execute(
-            """
-            SELECT pm.lens_model, COUNT(*) AS count
-            FROM photo_metadata pm
-            JOIN photo p ON p.id = pm.photo_id
-            WHERE p.status = 'active'
-              AND pm.lens_model IS NOT NULL
-              AND pm.lens_model != ''
-            GROUP BY pm.lens_model
-            ORDER BY count DESC, pm.lens_model ASC
-            LIMIT 20
-            """
-        ).fetchall()
-    ]
+    lens_rows = connection.execute(
+        """
+        SELECT pm.lens_model, COUNT(*) AS count
+        FROM photo_metadata pm
+        JOIN photo p ON p.id = pm.photo_id
+        WHERE p.status = 'active'
+          AND pm.lens_model IS NOT NULL
+          AND pm.lens_model != ''
+        GROUP BY pm.lens_model
+        ORDER BY count DESC, pm.lens_model ASC
+        """
+    ).fetchall()
+    lenses_all, lenses_total_distinct, _ = _aggregate_normalized_models(
+        lens_rows, "lens_model", normalize=False
+    )
+    lenses = lenses_all[:20]
 
     # Years, date span, and Month-of-Year seasonality
     year_rows = connection.execute(
@@ -378,7 +472,12 @@ def get_archive_statistics(
             "proposals_by_status": proposals_by_status,
         },
         "cameras": cameras,
+        "cameras_all": cameras_all[:500],
+        "cameras_total_distinct": cameras_total_distinct,
+        "cameras_total_raw_distinct": cameras_total_raw_distinct,
         "lenses": lenses,
+        "lenses_all": lenses_all[:500],
+        "lenses_total_distinct": lenses_total_distinct,
         "formats": formats,
         "findings_by_classification": findings_by_class,
         "years": years,
@@ -389,3 +488,213 @@ def get_archive_statistics(
             "aperture": aperture_buckets,
         },
     }
+
+
+def _collect_sqlite_structure(connection: sqlite3.Connection) -> dict[str, Any]:
+    """Collect privacy-safe SQLite table row counts, page stats, and dbstat sizes."""
+
+    sqlite_ver = str(connection.execute("SELECT sqlite_version()").fetchone()[0])
+    page_size = int(connection.execute("PRAGMA page_size").fetchone()[0])
+    page_count = int(connection.execute("PRAGMA page_count").fetchone()[0])
+    journal_mode = str(connection.execute("PRAGMA journal_mode").fetchone()[0])
+    total_kb = round((page_size * page_count) / 1024, 1)
+
+    table_names = [
+        str(r["name"])
+        for r in connection.execute(
+            """
+            SELECT name FROM sqlite_master
+            WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
+            ORDER BY name ASC
+            """
+        ).fetchall()
+    ]
+
+    index_to_table: dict[str, str] = {}
+    for r in connection.execute(
+        """
+        SELECT name, tbl_name FROM sqlite_master
+        WHERE type = 'index' AND name NOT LIKE 'sqlite_%'
+        """
+    ).fetchall():
+        index_to_table[str(r["name"])] = str(r["tbl_name"])
+
+    dbstat_bytes: dict[str, int] = {}
+    try:
+        for r in connection.execute(
+            "SELECT name, SUM(pgsize) AS bytes FROM dbstat GROUP BY name"
+        ).fetchall():
+            dbstat_bytes[str(r["name"])] = int(r["bytes"] or 0)
+    except sqlite3.OperationalError:
+        dbstat_bytes = {}
+
+    tables: list[dict[str, Any]] = []
+    for tbl in table_names:
+        row_cnt = int(connection.execute(f'SELECT COUNT(*) FROM "{tbl}"').fetchone()[0])
+        tbl_bytes = dbstat_bytes.get(tbl, 0)
+        idx_bytes = sum(
+            dbstat_bytes.get(idx_name, 0)
+            for idx_name, owner in index_to_table.items()
+            if owner == tbl
+        )
+        tot_bytes = tbl_bytes + idx_bytes
+        tables.append(
+            {
+                "table": tbl,
+                "rows": row_cnt,
+                "table_kb": round(tbl_bytes / 1024, 1),
+                "index_kb": round(idx_bytes / 1024, 1),
+                "total_kb": round(tot_bytes / 1024, 1),
+                "share_percent": (
+                    round((tot_bytes / (page_size * page_count)) * 100.0, 1)
+                    if page_size * page_count > 0
+                    else 0.0
+                ),
+            }
+        )
+    tables.sort(key=lambda t: (-t["total_kb"], -t["rows"], t["table"]))
+
+    return {
+        "sqlite_version": sqlite_ver,
+        "page_size_bytes": page_size,
+        "page_count": page_count,
+        "total_kb": total_kb,
+        "journal_mode": journal_mode,
+        "index_count": len(index_to_table),
+        "tables": tables,
+    }
+
+
+def build_diagnostics_export(
+    connection: sqlite3.Connection,
+    *,
+    catalog_database_path: Path,
+    thumbnail_cache_dir: Path,
+) -> dict[str, Any]:
+    """Build a strictly privacy-safe diagnostic report (zero filenames, paths, or GPS)."""
+
+    stats = get_archive_statistics(
+        connection,
+        catalog_database_path=catalog_database_path,
+        thumbnail_cache_dir=thumbnail_cache_dir,
+    )
+    sqlite_struct = _collect_sqlite_structure(connection)
+
+    pres_ops = {
+        str(r["status"]): int(r["c"])
+        for r in connection.execute(
+            "SELECT status, COUNT(*) AS c FROM preservation_operation GROUP BY status"
+        ).fetchall()
+    }
+    pres_types = {
+        str(r["operation_type"]): int(r["c"])
+        for r in connection.execute(
+            "SELECT operation_type, COUNT(*) AS c FROM preservation_operation GROUP BY operation_type"
+        ).fetchall()
+    }
+
+    # Sanitize thumbnail stats (omit filesystem path!)
+    thumb_sanitized = {
+        k: v for k, v in stats["thumbnails"].items() if k != "path"
+    }
+
+    return {
+        "schema": "bilder-diagnostics-export/v1",
+        "privacy_notice": (
+            "Sanitized aggregate diagnostics only. Contains zero filenames, "
+            "filesystem paths, GPS coordinates, or personal metadata."
+        ),
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "runtime": {
+            "bilder_version": __version__,
+            "python_version": sys.version.split()[0],
+            "platform_system": platform.system(),
+            "platform_machine": platform.machine(),
+            "cpu_count": os.cpu_count(),
+            "pillow_available": pillow_available(),
+            "heif_supported": heif_supported(),
+        },
+        "sqlite": sqlite_struct,
+        "archive": stats["archive"],
+        "thumbnails": thumb_sanitized,
+        "metadata": stats["metadata"],
+        "analysis": stats["analysis"],
+        "curation": stats["curation"],
+        "preservation": {
+            "operations_by_status": pres_ops,
+            "operations_by_type": pres_types,
+        },
+        "formats": stats["formats"],
+        "findings_by_classification": stats["findings_by_classification"],
+        "cameras_summary": {
+            "distinct_normalized": stats["cameras_total_distinct"],
+            "distinct_raw": stats["cameras_total_raw_distinct"],
+            "top_15": [
+                {"name": c["name"], "count": c["count"]}
+                for c in stats["cameras"][:15]
+            ],
+        },
+        "lenses_summary": {
+            "distinct_total": stats["lenses_total_distinct"],
+            "top_10": [
+                {"name": l["name"], "count": l["count"]}
+                for l in stats["lenses"][:10]
+            ],
+        },
+        "years": stats["years"],
+    }
+
+
+def format_diagnostics_markdown(report: dict[str, Any]) -> str:
+    """Format a sanitized diagnostics export as paste-ready Markdown."""
+
+    rt = report["runtime"]
+    sq = report["sqlite"]
+    ar = report["archive"]
+    md = report["metadata"]
+    th = report["thumbnails"]
+    an = report["analysis"]
+    pr = report["preservation"]
+
+    lines: list[str] = [
+        f"# Bilder Diagnostics Export (`v{rt['bilder_version']}`)",
+        "",
+        f"- **Generated:** `{report['generated_at']}`",
+        f"- **Runtime:** Python `{rt['python_version']}` · `{rt['platform_system']}/{rt['platform_machine']}` ({rt['cpu_count']} CPUs) · Pillow: `{rt['pillow_available']}` · HEIF: `{rt['heif_supported']}`",
+        f"- **SQLite:** `{sq['sqlite_version']}` · `{sq['total_kb']:,.1f} KB` · journal: `{sq['journal_mode']}` · `{sq['index_count']}` indexes",
+        "",
+        "## Archive Summary",
+        f"- **Photos (active / total):** {ar['photos_active']:,} / {ar['photos_total']:,}",
+        f"- **Files (present / total):** {ar['files_present']:,} / {ar['files_total']:,} ({ar['exact_duplicate_files']:,} exact duplicate files)",
+        f"- **Archive size:** {ar['total_archive_bytes'] / (1024**3):.2f} GB (avg {ar['avg_file_bytes'] / 1024:.0f} KB/file)",
+        f"- **Capture span:** {ar['oldest_captured_at'][:10] if ar['oldest_captured_at'] else '—'} → {ar['newest_captured_at'][:10] if ar['newest_captured_at'] else '—'} ({ar['year_span_count']} years)",
+        f"- **GPS geotagged:** {md['photos_with_gps']:,} ({md['gps_percent']}%) · Metadata conflicts: {md['photos_with_conflicts']:,}",
+        f"- **Date provenance:** EXIF/XMP/Manual={md['date_sources']['camera_or_manual']:,} · Filesystem only={md['date_sources']['filesystem_only']:,} · Undated={md['date_sources']['undated']:,}",
+        f"- **Cameras / Lenses:** {report['cameras_summary']['distinct_normalized']:,} camera models ({report['cameras_summary']['distinct_raw']:,} raw) · {report['lenses_summary']['distinct_total']:,} lenses",
+        f"- **Thumbnails:** {th['grid_thumb_count']:,} grid thumbs ({th['coverage_percent']}%, {th['total_bytes'] / (1024**2):.1f} MB {th['format']})",
+        f"- **Perceptual analysis:** {an['fingerprinted_photos']:,} fingerprinted ({an['coverage_percent']}%) · proposals: `{an['proposals_by_status']}`",
+        f"- **Preservation operations:** `{pr['operations_by_status']}`",
+        "",
+        "## File Formats",
+        "| Format | Count | Size (GB) |",
+        "| --- | ---: | ---: |",
+    ]
+    for fmt in report["formats"]:
+        lines.append(
+            f"| {fmt['format']} | {fmt['count']:,} | {fmt['total_bytes'] / (1024**3):.2f} |"
+        )
+
+    lines.extend(
+        [
+            "",
+            "## Top SQLite Tables (by Disk KB)",
+            "| Table | Rows | Table KB | Index KB | Total KB | Share |",
+            "| --- | ---: | ---: | ---: | ---: | ---: |",
+        ]
+    )
+    for t in sq["tables"][:12]:
+        lines.append(
+            f"| `{t['table']}` | {t['rows']:,} | {t['table_kb']:,.1f} | {t['index_kb']:,.1f} | {t['total_kb']:,.1f} | {t['share_percent']}% |"
+        )
+
+    return "\n".join(lines) + "\n"

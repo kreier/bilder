@@ -293,7 +293,7 @@ function Database() {
                     <p
                         style={{
                             margin: "8px 0 0",
-                            color: "#64748b",
+                            color: "var(--text-muted)",
                             fontSize: "14.5px",
                         }}
                     >
@@ -318,7 +318,7 @@ function Database() {
                                 fontWeight: 700,
                                 textTransform: "uppercase",
                                 letterSpacing: "0.05em",
-                                color: "#64748b",
+                                color: "var(--text-muted)",
                             }}
                         >
                             Inspected Dataset
@@ -358,15 +358,15 @@ function Database() {
                                 ...cardStyle,
                                 padding: "12px 16px",
                                 marginBottom: "18px",
-                                background: "#fffbeb",
-                                borderColor: "#fde68a",
+                                background: "var(--warn-bg)",
+                                borderColor: "var(--warn-border)",
                                 display: "flex",
                                 justifyContent: "space-between",
                                 alignItems: "center",
                                 gap: "12px",
                                 flexWrap: "wrap",
                                 fontSize: "13px",
-                                color: "#78350f",
+                                color: "var(--warn-fg)",
                             }}
                         >
                             <div>
@@ -383,7 +383,7 @@ function Database() {
                             style={{
                                 marginBottom: "14px",
                                 fontSize: "12.5px",
-                                color: "#64748b",
+                                color: "var(--text-muted)",
                             }}
                         >
                             Inspecting live catalogue:{" "}
@@ -396,7 +396,7 @@ function Database() {
                                         style={{
                                             marginLeft: "10px",
                                             fontWeight: 600,
-                                            color: "#334155",
+                                            color: "var(--text-secondary)",
                                         }}
                                     >
                                         ·{" "}
@@ -424,7 +424,7 @@ function Database() {
                             display: "flex",
                             gap: "4px",
                             flexWrap: "wrap",
-                            borderBottom: "1px solid #e2e8f0",
+                            borderBottom: "1px solid var(--border)",
                             marginBottom: "22px",
                             paddingBottom: "8px",
                         }}
@@ -455,7 +455,7 @@ function Database() {
             )}
 
             {!meta && !metaError && (
-                <p style={{ color: "#64748b" }}>
+                <p style={{ color: "var(--text-muted)" }}>
                     Initializing Data Inspector…
                 </p>
             )}

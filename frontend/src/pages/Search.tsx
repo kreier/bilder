@@ -17,24 +17,58 @@ import {
 
 const PAGE_SIZE = 48;
 
+function readInitialSearchParams(): URLSearchParams {
+    const hash = window.location.hash;
+    const qIdx = hash.indexOf("?");
+    return new URLSearchParams(qIdx >= 0 ? hash.slice(qIdx + 1) : "");
+}
+
 function Search() {
-    const [q, setQ] = useState("");
-    const [year, setYear] = useState("");
-    const [dateFrom, setDateFrom] = useState("");
-    const [dateTo, setDateTo] = useState("");
-    const [camera, setCamera] = useState("");
-    const [format, setFormat] = useState("");
-    const [sourceId, setSourceId] = useState("");
-    const [tag, setTag] = useState("");
-    const [person, setPerson] = useState("");
-    const [collectionId, setCollectionId] = useState("");
-    const [state, setState] = useState("");
-    const [hasGps, setHasGps] = useState(false);
-    const [minRating, setMinRating] = useState("");
-    const [sort, setSort] = useState("date_desc");
+    const initial = readInitialSearchParams();
+    const [q, setQ] = useState(initial.get("q") ?? "");
+    const [year, setYear] = useState(initial.get("year") ?? "");
+    const [dateFrom, setDateFrom] = useState(initial.get("date_from") ?? "");
+    const [dateTo, setDateTo] = useState(initial.get("date_to") ?? "");
+    const [camera, setCamera] = useState(initial.get("camera") ?? "");
+    const [format, setFormat] = useState(initial.get("format") ?? "");
+    const [sourceId, setSourceId] = useState(initial.get("scan_root_id") ?? "");
+    const [tag, setTag] = useState(initial.get("tag") ?? "");
+    const [person, setPerson] = useState(initial.get("person") ?? "");
+    const [collectionId, setCollectionId] = useState(
+        initial.get("collection_id") ?? "",
+    );
+    const [state, setState] = useState(initial.get("state") ?? "");
+    const [hasGps, setHasGps] = useState(initial.get("has_gps") === "true");
+    const [minRating, setMinRating] = useState(initial.get("min_rating") ?? "");
+    const [sort, setSort] = useState(initial.get("sort") ?? "date_desc");
     const [offset, setOffset] = useState(0);
     const [pageInput, setPageInput] = useState("1");
     const [reloadTick, setReloadTick] = useState(0);
+
+    useEffect(() => {
+        const onHash = () => {
+            const p = readInitialSearchParams();
+            if (p.toString()) {
+                setQ(p.get("q") ?? "");
+                setYear(p.get("year") ?? "");
+                setDateFrom(p.get("date_from") ?? "");
+                setDateTo(p.get("date_to") ?? "");
+                setCamera(p.get("camera") ?? "");
+                setFormat(p.get("format") ?? "");
+                setSourceId(p.get("scan_root_id") ?? "");
+                setTag(p.get("tag") ?? "");
+                setPerson(p.get("person") ?? "");
+                setCollectionId(p.get("collection_id") ?? "");
+                setState(p.get("state") ?? "");
+                setHasGps(p.get("has_gps") === "true");
+                setMinRating(p.get("min_rating") ?? "");
+                setOffset(0);
+                setPageInput("1");
+            }
+        };
+        window.addEventListener("hashchange", onHash);
+        return () => window.removeEventListener("hashchange", onHash);
+    }, []);
 
     const [facets, setFacets] = useState<SearchFacets | null>(null);
     const [results, setResults] = useState<SearchResponse | null>(null);
@@ -150,7 +184,7 @@ function Search() {
                 <h1 style={{ margin: 0, fontSize: "32px", lineHeight: 1.2 }}>
                     Search
                 </h1>
-                <p style={{ marginTop: "8px", color: "#64748b", fontSize: "14.5px" }}>
+                <p style={{ marginTop: "8px", color: "var(--text-muted)", fontSize: "14.5px" }}>
                     Instant catalogue-backed search across date, location, people,
                     tags, format, camera, source, collections, and state — never
                     rescanning the filesystem.
@@ -379,7 +413,7 @@ function Search() {
                             alignItems: "center",
                             gap: "5px",
                             fontSize: "13px",
-                            color: "#334155",
+                            color: "var(--text-secondary)",
                             cursor: "pointer",
                         }}
                     >
@@ -397,7 +431,7 @@ function Search() {
             </div>
 
             {error && <ErrorBanner message={error} />}
-            {!error && !results && <p style={{ color: "#64748b" }}>Searching catalogue…</p>}
+            {!error && !results && <p style={{ color: "var(--text-muted)" }}>Searching catalogue…</p>}
 
             {!error && results && (
                 <>
@@ -408,7 +442,7 @@ function Search() {
                             alignItems: "center",
                             marginBottom: "14px",
                             fontSize: "13.5px",
-                            color: "#64748b",
+                            color: "var(--text-muted)",
                         }}
                     >
                         <span>

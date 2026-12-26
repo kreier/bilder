@@ -13,16 +13,21 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
+import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from .catalog import (
     has_phase3_schema,
+    initialize_catalog,
     record_metadata_observation,
     utc_now,
 )
 from .metadata_extract import (
     EXTRACTOR_VERSION,
+    HEIF_EXTENSIONS,
     ExtractedObservation,
     extract_file_metadata,
 )
@@ -591,4 +596,147 @@ def clear_manual_metadata(
     return {
         "reverted_count": reverted_count,
         "canonical_metadata": canonical,
+    }
+
+
+class MetadataBackfillCancelledError(MetadataError):
+    """Raised when a metadata backfill job is cancelled cooperatively."""
+
+
+def backfill_catalog_metadata(
+    connection: sqlite3.Connection,
+    *,
+    scope: str = "missing_or_heif",
+    progress_callback: Callable[[dict[str, Any]], None] | None = None,
+    cancel_event: threading.Event | None = None,
+) -> dict[str, Any]:
+    """Re-extract EXIF/XMP/GPS headers for cataloged files without re-hashing 150GB+ archives.
+
+    Scopes:
+    - 'missing_or_heif': targets HEIC/HEIF/CR3 files plus any photo missing EXIF camera/GPS/date.
+    - 'heif_only': targets only .heic/.heif/.cr3 files.
+    - 'all': re-extracts headers for every present File in the catalogue.
+    """
+
+    if scope not in {"missing_or_heif", "heif_only", "all"}:
+        raise MetadataValidationError(
+            "scope must be 'missing_or_heif', 'heif_only', or 'all'."
+        )
+
+    t0 = time.perf_counter()
+    initialize_catalog(connection)
+
+    rows = connection.execute(
+        """
+        SELECT
+            f.id AS file_id,
+            f.photo_id,
+            f.rel_path,
+            f.filename,
+            r.path AS root_path,
+            fv.id AS file_version_id,
+            fv.filesystem_mtime,
+            pm.camera_model,
+            pm.has_gps
+        FROM file f
+        JOIN scan_root r ON r.id = f.scan_root_id
+        JOIN (
+            SELECT file_id, MAX(id) AS max_id
+            FROM file_version
+            GROUP BY file_id
+        ) lv ON lv.file_id = f.id
+        JOIN file_version fv ON fv.id = lv.max_id
+        LEFT JOIN photo_metadata pm ON pm.photo_id = f.photo_id
+        WHERE f.state = 'present'
+        ORDER BY f.id ASC
+        """
+    ).fetchall()
+
+    targets: list[sqlite3.Row] = []
+    target_exts = HEIF_EXTENSIONS | {".cr3"}
+    for row in rows:
+        ext = Path(str(row["filename"])).suffix.lower()
+        if scope == "all":
+            targets.append(row)
+        elif scope == "heif_only":
+            if ext in target_exts:
+                targets.append(row)
+        else:
+            if (
+                ext in target_exts
+                or not row["camera_model"]
+                or not int(row["has_gps"] or 0)
+            ):
+                targets.append(row)
+
+    total = len(targets)
+    processed = 0
+    files_updated = 0
+    observations_added = 0
+    gps_gained = 0
+    errors = 0
+
+    for idx, row in enumerate(targets, start=1):
+        if cancel_event is not None and cancel_event.is_set():
+            connection.commit()
+            raise MetadataBackfillCancelledError(
+                f"Metadata backfill cancelled after {processed} of {total} file(s)."
+            )
+
+        root_resolved = Path(str(row["root_path"])).resolve()
+        full_path = (root_resolved / str(row["rel_path"])).resolve()
+        had_gps = bool(row["has_gps"])
+        if full_path.is_relative_to(root_resolved) and full_path.is_file():
+            try:
+                added = extract_and_record_file_metadata(
+                    connection,
+                    photo_id=int(row["photo_id"]),
+                    file_id=int(row["file_id"]),
+                    file_version_id=int(row["file_version_id"]),
+                    scan_run_id=None,
+                    file_path=full_path,
+                    root_path=root_resolved,
+                    filesystem_mtime=str(row["filesystem_mtime"]),
+                    commit=False,
+                )
+                if added > 0:
+                    files_updated += 1
+                    observations_added += added
+                    if not had_gps:
+                        now_gps = connection.execute(
+                            "SELECT has_gps FROM photo_metadata WHERE photo_id = ?",
+                            (int(row["photo_id"]),),
+                        ).fetchone()
+                        if now_gps and int(now_gps["has_gps"] or 0) == 1:
+                            gps_gained += 1
+            except Exception:
+                errors += 1
+
+        processed = idx
+        if processed % 200 == 0:
+            connection.commit()
+        if progress_callback is not None and (processed == total or processed % 25 == 0):
+            progress_callback(
+                {
+                    "phase": "backfilling",
+                    "phase_detail": f"Extracting headers ({processed:,} / {total:,}) · +{observations_added:,} obs · +{gps_gained:,} GPS",
+                    "files_processed": processed,
+                    "total_files": total,
+                    "current_file": str(row["rel_path"]),
+                    "observations_added": observations_added,
+                    "gps_gained": gps_gained,
+                }
+            )
+
+    connection.commit()
+    elapsed_ms = int(round((time.perf_counter() - t0) * 1000))
+    return {
+        "scope": scope,
+        "total_candidates": total,
+        "files_processed": processed,
+        "files_updated": files_updated,
+        "observations_added": observations_added,
+        "gps_gained": gps_gained,
+        "errors": errors,
+        "elapsed_ms": elapsed_ms,
     }

@@ -172,6 +172,9 @@ export async function startAnalysisJob(options?: {
     max_hamming?: number;
     recompute_signatures?: boolean;
     warm_thumbnails?: boolean;
+    year?: string;
+    path_prefix?: string;
+    workers?: number;
 }): Promise<AnalysisJobStatus> {
     return apiRequest<AnalysisJobStatus>("/api/analysis/run", {
         method: "POST",
@@ -180,6 +183,9 @@ export async function startAnalysisJob(options?: {
             max_hamming: options?.max_hamming ?? 10,
             recompute_signatures: options?.recompute_signatures ?? false,
             warm_thumbnails: options?.warm_thumbnails ?? false,
+            year: options?.year?.trim() || null,
+            path_prefix: options?.path_prefix?.trim() || null,
+            workers: options?.workers ?? 2,
             sync: false,
         }),
     });

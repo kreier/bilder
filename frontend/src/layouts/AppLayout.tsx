@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 
 export type SectionId =
     | "overview"
@@ -52,16 +52,87 @@ function AppLayout({
     version,
     children,
 }: AppLayoutProps) {
+    const [theme, setTheme] = useState<"light" | "dark">(() => {
+        try {
+            return localStorage.getItem("bilder-theme") === "dark"
+                ? "dark"
+                : "light";
+        } catch {
+            return "light";
+        }
+    });
+    const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+    useEffect(() => {
+        document.documentElement.dataset.theme = theme;
+        try {
+            localStorage.setItem("bilder-theme", theme);
+        } catch {
+            // Ignore storage restrictions
+        }
+    }, [theme]);
+
+    const handleNavigate = (section: SectionId) => {
+        setMobileMenuOpen(false);
+        onNavigate(section);
+    };
+
     return (
         <div
+            className="bilder-shell"
             style={{
                 minHeight: "100vh",
                 display: "flex",
-                background: "#f8fafc",
-                color: "#0f172a",
+                background: "var(--bg-page)",
+                color: "var(--text-primary)",
             }}
         >
+            <div className="bilder-mobile-bar">
+                <button
+                    type="button"
+                    aria-label="Toggle navigation menu"
+                    onClick={() => setMobileMenuOpen((v) => !v)}
+                    style={{
+                        border: "1px solid var(--border-strong)",
+                        background: "var(--bg-surface)",
+                        color: "var(--text-primary)",
+                        borderRadius: "7px",
+                        padding: "6px 10px",
+                        fontWeight: 600,
+                        fontSize: "13px",
+                        cursor: "pointer",
+                    }}
+                >
+                    {mobileMenuOpen ? "✕ Close" : "☰ Menu"}
+                </button>
+                <span className="bilder-brand-wordmark" style={{ fontSize: "20px" }}>
+                    Bilder
+                </span>
+                <button
+                    type="button"
+                    onClick={() =>
+                        setTheme((t) => (t === "dark" ? "light" : "dark"))
+                    }
+                    style={{
+                        border: "1px solid var(--border-strong)",
+                        background: "transparent",
+                        color: "var(--text-primary)",
+                        borderRadius: "7px",
+                        padding: "5px 9px",
+                        fontSize: "12px",
+                        cursor: "pointer",
+                    }}
+                >
+                    {theme === "dark" ? "☀ Light" : "☾ Dark"}
+                </button>
+            </div>
+
             <aside
+                className={
+                    mobileMenuOpen
+                        ? "bilder-sidebar is-open"
+                        : "bilder-sidebar"
+                }
                 style={{
                     width: "242px",
                     flexShrink: 0,
@@ -71,8 +142,8 @@ function AppLayout({
                     display: "flex",
                     flexDirection: "column",
                     justifyContent: "space-between",
-                    background: "#ffffff",
-                    borderRight: "1px solid #e2e8f0",
+                    background: "var(--bg-surface)",
+                    borderRight: "1px solid var(--border)",
                     padding: "22px 16px 16px",
                     overflowY: "auto",
                 }}
@@ -82,7 +153,7 @@ function AppLayout({
                         href="#/overview"
                         onClick={(event) => {
                             event.preventDefault();
-                            onNavigate("overview");
+                            handleNavigate("overview");
                         }}
                         style={{
                             display: "inline-flex",
@@ -101,7 +172,7 @@ function AppLayout({
                         <NavigationSection
                             items={primaryNavigation}
                             activeSection={activeSection}
-                            onNavigate={onNavigate}
+                            onNavigate={handleNavigate}
                         />
 
                         <div
@@ -122,7 +193,7 @@ function AppLayout({
                         <NavigationSection
                             items={informationNavigation}
                             activeSection={activeSection}
-                            onNavigate={onNavigate}
+                            onNavigate={handleNavigate}
                         />
                     </nav>
                 </div>
@@ -130,19 +201,49 @@ function AppLayout({
                 <div
                     style={{
                         paddingTop: "14px",
-                        paddingLeft: "12px",
-                        borderTop: "1px solid #f1f5f9",
-                        fontFamily:
-                            "ui-monospace, SFMono-Regular, Menlo, monospace",
-                        fontSize: "12px",
-                        color: "#94a3b8",
+                        paddingLeft: "8px",
+                        paddingRight: "4px",
+                        borderTop: "1px solid var(--border)",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: "8px",
                     }}
                 >
-                    v{version}
+                    <span
+                        style={{
+                            fontFamily:
+                                "ui-monospace, SFMono-Regular, Menlo, monospace",
+                            fontSize: "12px",
+                            color: "var(--text-faint)",
+                        }}
+                    >
+                        v{version}
+                    </span>
+                    <button
+                        type="button"
+                        onClick={() =>
+                            setTheme((t) => (t === "dark" ? "light" : "dark"))
+                        }
+                        title="Switch between light and dark appearance"
+                        style={{
+                            border: "1px solid var(--border-strong)",
+                            background: "var(--bg-subtle)",
+                            color: "var(--text-secondary)",
+                            borderRadius: "6px",
+                            padding: "4px 8px",
+                            fontSize: "11.5px",
+                            fontWeight: 600,
+                            cursor: "pointer",
+                        }}
+                    >
+                        {theme === "dark" ? "☀ Light" : "☾ Dark"}
+                    </button>
                 </div>
             </aside>
 
             <main
+                className="bilder-main"
                 style={{
                     flex: 1,
                     minWidth: 0,

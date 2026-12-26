@@ -45,7 +45,7 @@ function App() {
     const [activeSection, setActiveSection] = useState<SectionId>(() =>
         readSectionFromHash(),
     );
-    const [version, setVersion] = useState("0.9.0");
+    const [version, setVersion] = useState("1.0.0");
 
     useEffect(() => {
         const handleHashChange = () => {
@@ -85,7 +85,7 @@ function App() {
     const renderPage = () => {
         switch (activeSection) {
             case "overview":
-                return <Overview />;
+                return <Overview onNavigate={navigate} />;
             case "browse":
                 return <Browse onNavigate={navigate} />;
             case "preservation":

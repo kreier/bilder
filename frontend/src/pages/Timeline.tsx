@@ -87,7 +87,7 @@ function MonthColumnChart({
         <div
             style={{
                 paddingTop: "10px",
-                borderTop: "1px solid #f1f5f9",
+                borderTop: "1px solid var(--border-subtle)",
                 display: "flex",
                 flexDirection: "column",
                 gap: "8px",
@@ -101,11 +101,11 @@ function MonthColumnChart({
                     gap: "8px",
                     flexWrap: "wrap",
                     fontSize: "12px",
-                    color: "#475569",
+                    color: "var(--text-secondary)",
                 }}
             >
                 <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                    <strong style={{ color: "#0f172a" }}>
+                    <strong style={{ color: "var(--text-primary)" }}>
                         {yearBucket.year} by Month
                     </strong>
                     <button
@@ -134,7 +134,7 @@ function MonthColumnChart({
                     alignItems: "end",
                     height: "74px",
                     padding: "4px 2px 0",
-                    borderBottom: "1px solid #e2e8f0",
+                    borderBottom: "1px solid var(--border)",
                 }}
             >
                 {ALL_MONTH_KEYS.map((mk) => {
@@ -204,7 +204,7 @@ function MonthColumnChart({
                     gap: "6px",
                     textAlign: "center",
                     fontSize: "11px",
-                    color: "#64748b",
+                    color: "var(--text-muted)",
                 }}
             >
                 {ALL_MONTH_KEYS.map((mk) => {
@@ -285,18 +285,18 @@ function YearColumnChart({
                     gap: "12px",
                     flexWrap: "wrap",
                     fontSize: "12.5px",
-                    color: "#475569",
+                    color: "var(--text-secondary)",
                 }}
             >
                 <div>
-                    <strong style={{ color: "#0f172a" }}>Photos by Year</strong>
+                    <strong style={{ color: "var(--text-primary)" }}>Photos by Year</strong>
                     {activeInfo ? (
-                        <span style={{ marginLeft: "10px", color: "#1d4ed8", fontWeight: 600 }}>
+                        <span style={{ marginLeft: "10px", color: "var(--link)", fontWeight: 600 }}>
                             {activeInfo.year}: {activeInfo.count.toLocaleString()}{" "}
                             photo{activeInfo.count === 1 ? "" : "s"}
                         </span>
                     ) : (
-                        <span style={{ marginLeft: "10px", color: "#64748b" }}>
+                        <span style={{ marginLeft: "10px", color: "var(--text-muted)" }}>
                             Click any column to filter ({chartYears[0]?.year}–
                             {chartYears[chartYears.length - 1]?.year})
                         </span>
@@ -312,7 +312,7 @@ function YearColumnChart({
                         aria-label="Chart Y-axis scale"
                         style={{
                             display: "inline-flex",
-                            border: "1px solid #cbd5e1",
+                            border: "1px solid var(--border-strong)",
                             borderRadius: "6px",
                             overflow: "hidden",
                             fontSize: "11.5px",
@@ -326,7 +326,7 @@ function YearColumnChart({
                                 padding: "3px 8px",
                                 cursor: "pointer",
                                 fontWeight: !useLogScale ? 700 : 500,
-                                background: !useLogScale ? "#2563eb" : "#ffffff",
+                                background: !useLogScale ? "#2563eb" : "var(--bg-surface)",
                                 color: !useLogScale ? "#ffffff" : "#475569",
                             }}
                         >
@@ -341,7 +341,7 @@ function YearColumnChart({
                                 padding: "3px 8px",
                                 cursor: "pointer",
                                 fontWeight: useLogScale ? 700 : 500,
-                                background: useLogScale ? "#2563eb" : "#ffffff",
+                                background: useLogScale ? "#2563eb" : "var(--bg-surface)",
                                 color: useLogScale ? "#ffffff" : "#475569",
                             }}
                         >
@@ -368,7 +368,7 @@ function YearColumnChart({
                                 ? `${chartYears.length * 22}px`
                                 : "100%",
                         padding: "8px 4px 0",
-                        borderBottom: "1px solid #e2e8f0",
+                        borderBottom: "1px solid var(--border)",
                     }}
                 >
                     {chartYears.map((yb) => {
@@ -457,7 +457,7 @@ function YearColumnChart({
                                     fontFamily:
                                         "ui-monospace, SFMono-Regular, Menlo, monospace",
                                     fontWeight: isSelected ? 700 : 500,
-                                    color: isSelected ? "#1d4ed8" : "#64748b",
+                                    color: isSelected ? "var(--link)" : "var(--text-muted)",
                                     whiteSpace: "nowrap",
                                     overflow: "visible",
                                 }}
@@ -559,14 +559,14 @@ function Timeline() {
                 <h1 style={{ margin: 0, fontSize: "32px", lineHeight: 1.2 }}>
                     Timeline
                 </h1>
-                <p style={{ marginTop: "8px", color: "#64748b", fontSize: "14.5px" }}>
+                <p style={{ marginTop: "8px", color: "var(--text-muted)", fontSize: "14.5px" }}>
                     Chronological browsing powered by reconciled EXIF, XMP,
                     manual, and filesystem capture dates.
                 </p>
             </div>
 
             {error && <ErrorBanner message={error} />}
-            {!error && !timeline && <p style={{ color: "#64748b" }}>Loading timeline…</p>}
+            {!error && !timeline && <p style={{ color: "var(--text-muted)" }}>Loading timeline…</p>}
 
             {!error && timeline && timeline.total_photos === 0 && (
                 <EmptyState message="No photos in the catalogue yet. Scan a folder under Browse to populate your timeline." />
@@ -610,7 +610,7 @@ function Timeline() {
                                 style={{
                                     fontSize: "12px",
                                     fontWeight: 700,
-                                    color: "#64748b",
+                                    color: "var(--text-muted)",
                                     textTransform: "uppercase",
                                     marginRight: "4px",
                                 }}
@@ -704,7 +704,7 @@ function Timeline() {
                                     justifyContent: "space-between",
                                     alignItems: "center",
                                     fontSize: "13.5px",
-                                    color: "#64748b",
+                                    color: "var(--text-muted)",
                                 }}
                             >
                                 <span>

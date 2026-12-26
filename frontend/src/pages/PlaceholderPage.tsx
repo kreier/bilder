@@ -36,20 +36,20 @@ function PlaceholderPage({
                             fontSize: "12px",
                             fontWeight: 600,
                             background: "#e8eaed",
-                            color: "#3c4043",
+                            color: "var(--text-secondary)",
                         }}
                     >
                         {stage}
                     </span>
                 </div>
-                <p style={{ marginTop: "8px", color: "#5f6368" }}>
+                <p style={{ marginTop: "8px", color: "var(--text-muted)" }}>
                     {subtitle}
                 </p>
             </div>
 
             <div
                 style={{
-                    background: "#ffffff",
+                    background: "var(--bg-surface)",
                     border: "1px dashed #c4c7c5",
                     borderRadius: "10px",
                     padding: "28px",
@@ -58,7 +58,7 @@ function PlaceholderPage({
                 <h2 style={{ marginTop: 0, fontSize: "18px" }}>
                     Not implemented yet
                 </h2>
-                <p style={{ color: "#5f6368", fontSize: "14px" }}>
+                <p style={{ color: "var(--text-muted)", fontSize: "14px" }}>
                     This workspace tile is reserved for upcoming Bilder
                     capabilities:
                 </p>
@@ -66,7 +66,7 @@ function PlaceholderPage({
                     style={{
                         margin: "12px 0 0",
                         paddingLeft: "20px",
-                        color: "#3c4043",
+                        color: "var(--text-secondary)",
                         fontSize: "14px",
                         lineHeight: 1.7,
                     }}
@@ -91,9 +91,9 @@ function PlaceholderPage({
                             style={{
                                 padding: "8px 14px",
                                 borderRadius: "7px",
-                                border: "1px solid #dadce0",
-                                background: "#ffffff",
-                                color: "#202124",
+                                border: "1px solid var(--border-strong)",
+                                background: "var(--bg-surface)",
+                                color: "var(--text-primary)",
                                 fontSize: "13px",
                                 fontWeight: 500,
                                 cursor: "pointer",
@@ -107,9 +107,9 @@ function PlaceholderPage({
                             style={{
                                 padding: "8px 14px",
                                 borderRadius: "7px",
-                                border: "1px solid #dadce0",
-                                background: "#ffffff",
-                                color: "#202124",
+                                border: "1px solid var(--border-strong)",
+                                background: "var(--bg-surface)",
+                                color: "var(--text-primary)",
                                 fontSize: "13px",
                                 fontWeight: 500,
                                 cursor: "pointer",

@@ -34,6 +34,9 @@ class RunAnalysisRequest(BaseModel):
     event_window_hours: int = Field(default=3, ge=1, le=72)
     recompute_signatures: bool = False
     warm_thumbnails: bool = False
+    year: str | None = None
+    path_prefix: str | None = None
+    workers: int = Field(default=2, ge=1, le=4)
     sync: bool = False
 
 
@@ -117,6 +120,9 @@ def create_analysis_router(
                     recompute_signatures=req.recompute_signatures,
                     warm_thumbnails=req.warm_thumbnails,
                     thumbnail_cache_dir=resolved_thumb_dir,
+                    year=req.year,
+                    path_prefix=req.path_prefix,
+                    workers=req.workers,
                 )
             )
             return {"status": "completed", "result": result}
@@ -128,6 +134,9 @@ def create_analysis_router(
                 recompute_signatures=req.recompute_signatures,
                 warm_thumbnails=req.warm_thumbnails,
                 thumbnail_cache_dir=resolved_thumb_dir,
+                year=req.year,
+                path_prefix=req.path_prefix,
+                workers=req.workers,
             )
         except JobConflictError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc

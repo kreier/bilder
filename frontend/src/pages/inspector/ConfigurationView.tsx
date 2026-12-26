@@ -65,7 +65,7 @@ export function ConfigurationView({
     }
 
     if (!config) {
-        return <p style={{ color: "#64748b" }}>Loading configuration…</p>;
+        return <p style={{ color: "var(--text-muted)" }}>Loading configuration…</p>;
     }
 
     return (
@@ -84,22 +84,22 @@ export function ConfigurationView({
                             fontSize: "13.5px",
                         }}
                     >
-                        <dt style={{ color: "#64748b" }}>Bilder Version</dt>
+                        <dt style={{ color: "var(--text-muted)" }}>Bilder Version</dt>
                         <dd style={{ margin: 0, ...monoStyle }}>
                             v{systemInfo.version}
                         </dd>
 
-                        <dt style={{ color: "#64748b" }}>Primary Database</dt>
+                        <dt style={{ color: "var(--text-muted)" }}>Primary Database</dt>
                         <dd style={{ margin: 0, ...monoStyle }}>
                             {systemInfo.database}
                         </dd>
 
-                        <dt style={{ color: "#64748b" }}>Catalogue DB</dt>
+                        <dt style={{ color: "var(--text-muted)" }}>Catalogue DB</dt>
                         <dd style={{ margin: 0, ...monoStyle }}>
                             {systemInfo.catalog_database ?? "Not configured (using built-in synthetic validation fixture)"}
                         </dd>
 
-                        <dt style={{ color: "#64748b" }}>Active Source</dt>
+                        <dt style={{ color: "var(--text-muted)" }}>Active Source</dt>
                         <dd style={{ margin: 0 }}>
                             {systemInfo.source.name} ({systemInfo.source.source_type}
                             {systemInfo.source.read_only_mode ? ", read-only" : ""})
@@ -129,7 +129,7 @@ export function ConfigurationView({
                         <div
                             style={{
                                 fontSize: "12px",
-                                color: "#64748b",
+                                color: "var(--text-muted)",
                                 ...monoStyle,
                             }}
                         >
@@ -236,7 +236,7 @@ export function ConfigurationView({
                                                             ...tdStyle,
                                                             ...monoStyle,
                                                             textAlign: "right",
-                                                            color: "#64748b",
+                                                            color: "var(--text-muted)",
                                                         }}
                                                     >
                                                         {tbl.column_count} /{" "}
@@ -251,7 +251,7 @@ export function ConfigurationView({
                                                                     ...monoStyle,
                                                                     textAlign:
                                                                         "right",
-                                                                    color: "#475569",
+                                                                    color: "var(--text-secondary)",
                                                                 }}
                                                             >
                                                                 {tbl.table_bytes !==
@@ -273,7 +273,7 @@ export function ConfigurationView({
                                                                     ...monoStyle,
                                                                     textAlign:
                                                                         "right",
-                                                                    color: "#475569",
+                                                                    color: "var(--text-secondary)",
                                                                 }}
                                                             >
                                                                 {tbl.index_bytes !==
@@ -352,7 +352,7 @@ export function ConfigurationView({
                                                                         style={{
                                                                             fontSize:
                                                                                 "11px",
-                                                                            color: "#64748b",
+                                                                            color: "var(--text-muted)",
                                                                             minWidth:
                                                                                 "34px",
                                                                             textAlign:
@@ -428,7 +428,7 @@ export function ConfigurationView({
                                 <div
                                     style={{
                                         ...monoStyle,
-                                        color: "#475569",
+                                        color: "var(--text-secondary)",
                                         marginBottom: "10px",
                                         overflowWrap: "anywhere",
                                     }}
@@ -440,7 +440,7 @@ export function ConfigurationView({
                                         <span
                                             style={{
                                                 fontSize: "12px",
-                                                color: "#64748b",
+                                                color: "var(--text-muted)",
                                                 marginRight: "8px",
                                             }}
                                         >
@@ -491,7 +491,7 @@ export function ConfigurationView({
                                             style={{
                                                 fontSize: "12px",
                                                 fontWeight: 700,
-                                                color: "#64748b",
+                                                color: "var(--text-muted)",
                                                 textTransform: "uppercase",
                                                 letterSpacing: "0.05em",
                                                 marginRight: "8px",
@@ -504,7 +504,7 @@ export function ConfigurationView({
                                     <span
                                         style={{
                                             fontSize: "12.5px",
-                                            color: "#64748b",
+                                            color: "var(--text-muted)",
                                         }}
                                     >
                                         Used by {snap.scan_runs.length} ScanRun(s)
@@ -528,8 +528,8 @@ export function ConfigurationView({
                                                 gap: "6px",
                                                 padding: "4px 8px",
                                                 borderRadius: "7px",
-                                                background: "#f8fafc",
-                                                border: "1px solid #e2e8f0",
+                                                background: "var(--bg-subtle)",
+                                                border: "1px solid var(--border)",
                                                 fontSize: "12px",
                                             }}
                                         >
@@ -543,7 +543,7 @@ export function ConfigurationView({
                                                 }
                                             />
                                             <StatusBadge value={run.status} />
-                                            <span style={{ color: "#64748b" }}>
+                                            <span style={{ color: "var(--text-muted)" }}>
                                                 {run.scan_root_label ??
                                                     `Root #${run.scan_root_id}`}{" "}
                                                 · {formatTimestamp(run.started_at)}

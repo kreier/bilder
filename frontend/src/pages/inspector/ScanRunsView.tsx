@@ -160,7 +160,7 @@ function ScanRunList({
                 </select>
 
                 {data && (
-                    <span style={{ fontSize: "13px", color: "#64748b" }}>
+                    <span style={{ fontSize: "13px", color: "var(--text-muted)" }}>
                         {data.total.toLocaleString()} scan run(s)
                     </span>
                 )}
@@ -168,7 +168,7 @@ function ScanRunList({
 
             {error && <ErrorBanner message={error} />}
             {!error && !data && (
-                <p style={{ color: "#64748b" }}>Loading scan runs…</p>
+                <p style={{ color: "var(--text-muted)" }}>Loading scan runs…</p>
             )}
             {!error && data && data.scan_runs.length === 0 && (
                 <EmptyState message="No ScanRuns match the current filter." />
@@ -306,7 +306,7 @@ function ScanRunDetail({
     }
 
     if (!data) {
-        return <p style={{ color: "#64748b" }}>Loading ScanRun #{runId}…</p>;
+        return <p style={{ color: "var(--text-muted)" }}>Loading ScanRun #{runId}…</p>;
     }
 
     const { scan_run, event_counts_by_type, findings, events } = data;
@@ -332,7 +332,7 @@ function ScanRunDetail({
                         fontSize: "13.5px",
                     }}
                 >
-                    <dt style={{ color: "#64748b" }}>Scan Root</dt>
+                    <dt style={{ color: "var(--text-muted)" }}>Scan Root</dt>
                     <dd
                         style={{
                             margin: 0,
@@ -352,32 +352,32 @@ function ScanRunDetail({
                                 onNavigate("scan-roots", scan_run.scan_root_id)
                             }
                         />
-                        <code style={{ ...monoStyle, color: "#64748b" }}>
+                        <code style={{ ...monoStyle, color: "var(--text-muted)" }}>
                             {scan_run.scan_root_path}
                         </code>
                     </dd>
 
-                    <dt style={{ color: "#64748b" }}>Scanner Version</dt>
+                    <dt style={{ color: "var(--text-muted)" }}>Scanner Version</dt>
                     <dd style={{ margin: 0, ...monoStyle }}>
                         {scan_run.scanner_version}
                     </dd>
 
-                    <dt style={{ color: "#64748b" }}>Started</dt>
+                    <dt style={{ color: "var(--text-muted)" }}>Started</dt>
                     <dd style={{ margin: 0 }}>
                         {formatTimestamp(scan_run.started_at)}
                     </dd>
 
-                    <dt style={{ color: "#64748b" }}>Completed</dt>
+                    <dt style={{ color: "var(--text-muted)" }}>Completed</dt>
                     <dd style={{ margin: 0 }}>
                         {formatTimestamp(scan_run.completed_at)}
                     </dd>
 
-                    <dt style={{ color: "#64748b" }}>Duration</dt>
+                    <dt style={{ color: "var(--text-muted)" }}>Duration</dt>
                     <dd style={{ margin: 0 }}>
                         {formatDuration(scan_run.duration_seconds)}
                     </dd>
 
-                    <dt style={{ color: "#64748b" }}>Config Hash</dt>
+                    <dt style={{ color: "var(--text-muted)" }}>Config Hash</dt>
                     <dd style={{ margin: 0 }}>
                         <HashChip
                             sha256={scan_run.config_hash}
@@ -395,7 +395,7 @@ function ScanRunDetail({
                                 fontWeight: 700,
                                 textTransform: "uppercase",
                                 letterSpacing: "0.05em",
-                                color: "#64748b",
+                                color: "var(--text-muted)",
                                 marginBottom: "8px",
                             }}
                         >
@@ -408,12 +408,12 @@ function ScanRunDetail({
                                     style={{
                                         padding: "5px 10px",
                                         borderRadius: "7px",
-                                        background: "#f8fafc",
-                                        border: "1px solid #e2e8f0",
+                                        background: "var(--bg-subtle)",
+                                        border: "1px solid var(--border)",
                                         fontSize: "13px",
                                     }}
                                 >
-                                    <span style={{ color: "#64748b" }}>{key}: </span>
+                                    <span style={{ color: "var(--text-muted)" }}>{key}: </span>
                                     <strong>{String(val)}</strong>
                                 </span>
                             ))}
@@ -429,7 +429,7 @@ function ScanRunDetail({
                                 fontWeight: 700,
                                 textTransform: "uppercase",
                                 letterSpacing: "0.05em",
-                                color: "#64748b",
+                                color: "var(--text-muted)",
                                 marginBottom: "8px",
                             }}
                         >
@@ -482,7 +482,7 @@ function ScanRunDetail({
                                 <StatusBadge value={fn.state} />
                                 <code style={monoStyle}>{fn.rel_path}</code>
                                 {fn.classification && (
-                                    <span style={{ color: "#64748b" }}>
+                                    <span style={{ color: "var(--text-muted)" }}>
                                         ({fn.classification})
                                     </span>
                                 )}

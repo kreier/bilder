@@ -16,6 +16,7 @@ from ..preservation import (
     PreservationValidationError,
     analyze_preservation_recommendations,
     approve_operation,
+    bulk_decide_operations,
     execute_operation,
     get_preservation_summary,
     list_operations,
@@ -50,6 +51,13 @@ class ExecuteOperationRequest(BaseModel):
 class MarkDeletedRequest(BaseModel):
     photo_id: int
     reason: str = "Explicitly marked deleted by user"
+
+
+class BulkDecideOperationsRequest(BaseModel):
+    operation_ids: list[int]
+    action: str
+    approved_by: str = "user"
+    note: str | None = None
 
 
 def create_preservation_router(
@@ -149,6 +157,20 @@ def create_preservation_router(
             return list_operations(conn, limit=1)["operations"][0] if op_id else {}
 
         return _run(_create)
+
+    @router.post("/operations/bulk-decide")
+    def bulk_decide_preservation_ops(
+        payload: BulkDecideOperationsRequest,
+    ) -> dict[str, Any]:
+        return _run(
+            lambda conn: bulk_decide_operations(
+                conn,
+                operation_ids=payload.operation_ids,
+                action=payload.action,
+                approved_by=payload.approved_by,
+                note=payload.note,
+            )
+        )
 
     @router.post("/operations/{operation_id}/swap-duplicate")
     def swap_preservation_duplicate(operation_id: int) -> dict[str, Any]:

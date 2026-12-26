@@ -54,7 +54,7 @@ export function DashboardView({ dataset, onNavigate }: DashboardViewProps) {
     }
 
     if (!data) {
-        return <p style={{ color: "#64748b" }}>Loading catalogue dashboard…</p>;
+        return <p style={{ color: "var(--text-muted)" }}>Loading catalogue dashboard…</p>;
     }
 
     const { counts, highlights, latest_scan_run, recent_events } = data;
@@ -70,9 +70,9 @@ export function DashboardView({ dataset, onNavigate }: DashboardViewProps) {
                 <div
                     style={{
                         ...cardStyle,
-                        background: "#eff6ff",
-                        borderColor: "#bfdbfe",
-                        color: "#1e3a8a",
+                        background: "var(--accent-soft)",
+                        borderColor: "var(--accent-border)",
+                        color: "var(--link)",
                         fontSize: "14px",
                         display: "flex",
                         justifyContent: "space-between",
@@ -85,7 +85,7 @@ export function DashboardView({ dataset, onNavigate }: DashboardViewProps) {
                         <strong>Catalogue is clean and empty.</strong> Open{" "}
                         <a
                             href="#/browse"
-                            style={{ color: "#1d4ed8", fontWeight: 700 }}
+                            style={{ color: "var(--link)", fontWeight: 700 }}
                         >
                             Browse
                         </a>{" "}
@@ -322,12 +322,12 @@ export function DashboardView({ dataset, onNavigate }: DashboardViewProps) {
                                 fontSize: "13.5px",
                             }}
                         >
-                            <dt style={{ color: "#64748b" }}>Status</dt>
+                            <dt style={{ color: "var(--text-muted)" }}>Status</dt>
                             <dd style={{ margin: 0 }}>
                                 <StatusBadge value={latest_scan_run.status} />
                             </dd>
 
-                            <dt style={{ color: "#64748b" }}>Scan Root</dt>
+                            <dt style={{ color: "var(--text-muted)" }}>Scan Root</dt>
                             <dd style={{ margin: 0 }}>
                                 <EntityLink
                                     label={
@@ -344,22 +344,22 @@ export function DashboardView({ dataset, onNavigate }: DashboardViewProps) {
                                 />
                             </dd>
 
-                            <dt style={{ color: "#64748b" }}>Started</dt>
+                            <dt style={{ color: "var(--text-muted)" }}>Started</dt>
                             <dd style={{ margin: 0 }}>
                                 {formatTimestamp(latest_scan_run.started_at)}
                             </dd>
 
-                            <dt style={{ color: "#64748b" }}>Duration</dt>
+                            <dt style={{ color: "var(--text-muted)" }}>Duration</dt>
                             <dd style={{ margin: 0 }}>
                                 {formatDuration(latest_scan_run.duration_seconds)}
                             </dd>
 
-                            <dt style={{ color: "#64748b" }}>Scanner</dt>
+                            <dt style={{ color: "var(--text-muted)" }}>Scanner</dt>
                             <dd style={{ margin: 0 }}>
                                 <code>{latest_scan_run.scanner_version}</code>
                             </dd>
 
-                            <dt style={{ color: "#64748b" }}>Config Hash</dt>
+                            <dt style={{ color: "var(--text-muted)" }}>Config Hash</dt>
                             <dd style={{ margin: 0 }}>
                                 <HashChip
                                     sha256={latest_scan_run.config_hash}
@@ -369,7 +369,7 @@ export function DashboardView({ dataset, onNavigate }: DashboardViewProps) {
 
                             {latest_scan_run.summary && (
                                 <>
-                                    <dt style={{ color: "#64748b" }}>Summary</dt>
+                                    <dt style={{ color: "var(--text-muted)" }}>Summary</dt>
                                     <dd
                                         style={{
                                             margin: 0,
@@ -385,9 +385,9 @@ export function DashboardView({ dataset, onNavigate }: DashboardViewProps) {
                                                     style={{
                                                         padding: "2px 7px",
                                                         borderRadius: "5px",
-                                                        background: "#f1f5f9",
+                                                        background: "var(--bg-muted)",
                                                         fontSize: "12px",
-                                                        color: "#334155",
+                                                        color: "var(--text-secondary)",
                                                     }}
                                                 >
                                                     {k}: <strong>{String(v)}</strong>
@@ -399,7 +399,7 @@ export function DashboardView({ dataset, onNavigate }: DashboardViewProps) {
                             )}
                         </dl>
                     ) : (
-                        <p style={{ color: "#64748b", margin: 0 }}>
+                        <p style={{ color: "var(--text-muted)", margin: 0 }}>
                             No scan runs recorded in this catalogue yet.
                         </p>
                     )}
@@ -453,20 +453,20 @@ function MetricTile({
                 padding: "16px 18px",
             }}
         >
-            <div style={{ fontSize: "12.5px", color: "#64748b", fontWeight: 600 }}>
+            <div style={{ fontSize: "12.5px", color: "var(--text-muted)", fontWeight: 600 }}>
                 {label}
             </div>
             <div
                 style={{
                     fontSize: "26px",
                     fontWeight: 700,
-                    color: "#0f172a",
+                    color: "var(--text-primary)",
                     margin: "4px 0",
                 }}
             >
                 {typeof value === "number" ? value.toLocaleString() : value}
             </div>
-            <div style={{ fontSize: "12px", color: "#64748b" }}>{sub}</div>
+            <div style={{ fontSize: "12px", color: "var(--text-muted)" }}>{sub}</div>
         </button>
     );
 }
@@ -499,10 +499,10 @@ function SignalRow({
                 alignItems: "center",
                 gap: "12px",
                 paddingBottom: "8px",
-                borderBottom: "1px solid #f1f5f9",
+                borderBottom: "1px solid var(--border-subtle)",
             }}
         >
-            <span style={{ color: "#334155" }}>{label}</span>
+            <span style={{ color: "var(--text-secondary)" }}>{label}</span>
             <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
                 <strong style={{ color: colors, minWidth: "24px", textAlign: "right" }}>
                     {count}

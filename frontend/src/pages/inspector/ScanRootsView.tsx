@@ -88,7 +88,7 @@ function ScanRootList({
     }
 
     if (!data) {
-        return <p style={{ color: "#64748b" }}>Loading scan roots…</p>;
+        return <p style={{ color: "var(--text-muted)" }}>Loading scan roots…</p>;
     }
 
     if (data.scan_roots.length === 0) {
@@ -244,7 +244,7 @@ function ScanRootDetail({
     }
 
     if (!data) {
-        return <p style={{ color: "#64748b" }}>Loading ScanRoot #{rootId}…</p>;
+        return <p style={{ color: "var(--text-muted)" }}>Loading ScanRoot #{rootId}…</p>;
     }
 
     const { scan_root, counts, scan_runs } = data;
@@ -276,12 +276,12 @@ function ScanRootDetail({
                         fontSize: "13.5px",
                     }}
                 >
-                    <dt style={{ color: "#64748b" }}>Path</dt>
+                    <dt style={{ color: "var(--text-muted)" }}>Path</dt>
                     <dd style={{ margin: 0, ...monoStyle, overflowWrap: "anywhere" }}>
                         {scan_root.path}
                     </dd>
 
-                    <dt style={{ color: "#64748b" }}>Tracked Files</dt>
+                    <dt style={{ color: "var(--text-muted)" }}>Tracked Files</dt>
                     <dd
                         style={{
                             margin: 0,
@@ -306,13 +306,13 @@ function ScanRootDetail({
                         />
                     </dd>
 
-                    <dt style={{ color: "#64748b" }}>Findings</dt>
+                    <dt style={{ color: "var(--text-muted)" }}>Findings</dt>
                     <dd style={{ margin: 0 }}>
                         {counts.findings.total} total ({counts.findings.current}{" "}
                         current, {counts.findings.classified} classified)
                     </dd>
 
-                    <dt style={{ color: "#64748b" }}>Config Hash</dt>
+                    <dt style={{ color: "var(--text-muted)" }}>Config Hash</dt>
                     <dd style={{ margin: 0 }}>
                         {scan_root.config_hash ? (
                             <HashChip
@@ -324,7 +324,7 @@ function ScanRootDetail({
                         )}
                     </dd>
 
-                    <dt style={{ color: "#64748b" }}>Created</dt>
+                    <dt style={{ color: "var(--text-muted)" }}>Created</dt>
                     <dd style={{ margin: 0 }}>
                         {formatTimestamp(scan_root.created_at)}
                     </dd>

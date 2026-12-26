@@ -53,8 +53,12 @@ from ..sources import (
     SourceStatus,
     load_source_from_env,
 )
-from ..statistics import get_archive_statistics
-from ..thumbnails import clear_thumbnail_cache, get_thumbnail_cache_stats
+from ..statistics import (
+    build_diagnostics_export,
+    format_diagnostics_markdown,
+    get_archive_statistics,
+)
+from ..thumbnails import clear_thumbnail_cache, get_thumbnail_cache_stats, heif_supported
 from ..updater import (
     UpdateAlreadyPendingError,
     UpdateManager,
@@ -81,6 +85,10 @@ class ManualMetadataRequest(BaseModel):
     field_name: str
     value: str
     note: str | None = None
+
+
+class MetadataBackfillRequest(BaseModel):
+    scope: str = "missing_or_heif"
 
 
 load_dotenv(override=False)
@@ -761,6 +769,7 @@ def create_app(
             "catalog_database": str(resolved_catalog_db),
             "catalog_database_size_bytes": catalog_size,
             "thumbnail_cache": get_thumbnail_cache_stats(resolved_thumbnail_dir),
+            "heif_supported": heif_supported(),
             "base_path": effective_base_path or "/",
             "static_ui_enabled": resolved_static_dir is not None,
             "running_in_docker": updater.in_docker,
@@ -888,6 +897,88 @@ def create_app(
         """Clear generated cached thumbnails (they regenerate lazily on demand)."""
 
         return clear_thumbnail_cache(resolved_thumbnail_dir)
+
+    @application.get("/api/system/diagnostics-export")
+    def system_diagnostics_export(
+        format: str = Query(default="json"),
+    ) -> Any:
+        """Export strictly privacy-safe aggregate diagnostics & SQLite structure (JSON or Markdown)."""
+
+        conn = connect_catalog(resolved_catalog_db)
+        try:
+            report = build_diagnostics_export(
+                conn,
+                catalog_database_path=resolved_catalog_db,
+                thumbnail_cache_dir=resolved_thumbnail_dir,
+            )
+        finally:
+            conn.close()
+
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        if format.lower() in {"md", "markdown"}:
+            md_text = format_diagnostics_markdown(report)
+            return JSONResponse(
+                content={"markdown": md_text, "report": report},
+            )
+        return JSONResponse(
+            content=report,
+            headers={
+                "Content-Disposition": f'attachment; filename="bilder-diagnostics-{stamp}.json"'
+            },
+        )
+
+    @application.get("/api/system/backfill-metadata")
+    def system_backfill_status() -> dict[str, Any]:
+        """Return live status of the header-only metadata backfill job."""
+
+        return jobs.get_backfill_status()
+
+    @application.post("/api/system/backfill-metadata")
+    def system_backfill_start(
+        payload: MetadataBackfillRequest | None = None,
+    ) -> dict[str, Any]:
+        """Start header-only EXIF/XMP/GPS backfill (HEIC/HEIF/CR3/XMP) without re-hashing."""
+
+        req = payload or MetadataBackfillRequest()
+        if req.scope not in {"missing_or_heif", "heif_only", "all"}:
+            raise HTTPException(
+                status_code=400,
+                detail="scope must be 'missing_or_heif', 'heif_only', or 'all'.",
+            )
+        try:
+            return jobs.start_metadata_backfill(scope=req.scope)
+        except JobConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @application.post("/api/system/backfill-metadata/cancel")
+    def system_backfill_cancel() -> dict[str, Any]:
+        """Cancel an in-flight metadata backfill job cooperatively."""
+
+        return jobs.cancel_metadata_backfill()
+
+    @application.post("/api/system/maintenance/optimize")
+    def system_optimize_database() -> dict[str, Any]:
+        """Run non-destructive SQLite PRAGMA optimize and WAL checkpoint."""
+
+        conn = connect_catalog(resolved_catalog_db)
+        try:
+            initialize_catalog(conn)
+            conn.execute("PRAGMA optimize")
+            ckpt = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+            journal = str(conn.execute("PRAGMA journal_mode").fetchone()[0])
+            size_bytes = (
+                resolved_catalog_db.stat().st_size
+                if resolved_catalog_db.is_file()
+                else 0
+            )
+            return {
+                "optimized": True,
+                "journal_mode": journal,
+                "checkpoint": list(ckpt) if ckpt is not None else None,
+                "database_size_bytes": size_bytes,
+            }
+        finally:
+            conn.close()
 
     @application.get("/api/system/update")
     def system_update_status(

@@ -147,7 +147,7 @@ function FindingList({
                 />
 
                 {data && (
-                    <span style={{ fontSize: "13px", color: "#64748b" }}>
+                    <span style={{ fontSize: "13px", color: "var(--text-muted)" }}>
                         {data.total.toLocaleString()} finding(s)
                     </span>
                 )}
@@ -155,7 +155,7 @@ function FindingList({
 
             {error && <ErrorBanner message={error} />}
             {!error && !data && (
-                <p style={{ color: "#64748b" }}>Loading findings…</p>
+                <p style={{ color: "var(--text-muted)" }}>Loading findings…</p>
             )}
             {!error && data && data.findings.length === 0 && (
                 <EmptyState message="No Findings match the current filter." />
@@ -320,7 +320,7 @@ function FindingDetail({
     }
 
     if (!data) {
-        return <p style={{ color: "#64748b" }}>Loading Finding #{findingId}…</p>;
+        return <p style={{ color: "var(--text-muted)" }}>Loading Finding #{findingId}…</p>;
     }
 
     const { finding, promoted_file, events } = data;
@@ -346,15 +346,15 @@ function FindingDetail({
                         fontSize: "13.5px",
                     }}
                 >
-                    <dt style={{ color: "#64748b" }}>Relative Path</dt>
+                    <dt style={{ color: "var(--text-muted)" }}>Relative Path</dt>
                     <dd style={{ margin: 0, ...monoStyle, overflowWrap: "anywhere" }}>
                         {finding.rel_path}
                     </dd>
 
-                    <dt style={{ color: "#64748b" }}>Filename</dt>
+                    <dt style={{ color: "var(--text-muted)" }}>Filename</dt>
                     <dd style={{ margin: 0, ...monoStyle }}>{finding.filename}</dd>
 
-                    <dt style={{ color: "#64748b" }}>Classification</dt>
+                    <dt style={{ color: "var(--text-muted)" }}>Classification</dt>
                     <dd style={{ margin: 0 }}>
                         {finding.classification ? (
                             <code style={monoStyle}>{finding.classification}</code>
@@ -363,7 +363,7 @@ function FindingDetail({
                         )}
                     </dd>
 
-                    <dt style={{ color: "#64748b" }}>Scan Root</dt>
+                    <dt style={{ color: "var(--text-muted)" }}>Scan Root</dt>
                     <dd style={{ margin: 0 }}>
                         <EntityLink
                             label={
@@ -377,7 +377,7 @@ function FindingDetail({
                         />
                     </dd>
 
-                    <dt style={{ color: "#64748b" }}>Discovery ScanRun</dt>
+                    <dt style={{ color: "var(--text-muted)" }}>Discovery ScanRun</dt>
                     <dd
                         style={{
                             margin: 0,
@@ -396,7 +396,7 @@ function FindingDetail({
                         <StatusBadge value={finding.scan_run_status} />
                     </dd>
 
-                    <dt style={{ color: "#64748b" }}>Discovered At</dt>
+                    <dt style={{ color: "var(--text-muted)" }}>Discovered At</dt>
                     <dd style={{ margin: 0 }}>
                         {formatTimestamp(finding.discovered_at)}
                     </dd>
@@ -407,11 +407,11 @@ function FindingDetail({
                 <section
                     style={{
                         ...cardStyle,
-                        background: "#eff6ff",
-                        borderColor: "#bfdbfe",
+                        background: "var(--accent-soft)",
+                        borderColor: "var(--accent-border)",
                     }}
                 >
-                    <h3 style={{ margin: "0 0 10px", fontSize: "15.5px", color: "#1e3a8a" }}>
+                    <h3 style={{ margin: "0 0 10px", fontSize: "15.5px", color: "var(--link)" }}>
                         Promoted to Cataloged File (Provenance Retained)
                     </h3>
                     <div

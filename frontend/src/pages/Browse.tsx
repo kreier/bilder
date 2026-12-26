@@ -343,7 +343,7 @@ function Browse({ onNavigate }: BrowseProps) {
                 <h1 style={{ margin: 0, fontSize: "32px", lineHeight: 1.2 }}>
                     Browse
                 </h1>
-                <p style={{ marginTop: "8px", color: "#5f6368" }}>
+                <p style={{ marginTop: "8px", color: "var(--text-muted)" }}>
                     Verify connectivity to your photo source, estimate folder
                     counts and sizes without hashing, and run targeted read-only
                     scans into the SQLite catalogue.
@@ -353,8 +353,8 @@ function Browse({ onNavigate }: BrowseProps) {
             {/* Source connection card */}
             <section
                 style={{
-                    background: "#ffffff",
-                    border: "1px solid #dfe1e5",
+                    background: "var(--bg-surface)",
+                    border: "1px solid var(--border)",
                     borderRadius: "10px",
                     padding: "24px",
                     marginBottom: "20px",
@@ -385,13 +385,13 @@ function Browse({ onNavigate }: BrowseProps) {
                             <>
                                 <Badge
                                     label={status.source_type.toUpperCase()}
-                                    background="#e8f0fe"
-                                    color="#1967d2"
+                                    background="var(--accent-soft)"
+                                    color="var(--link)"
                                 />
                                 <Badge
                                     label="READ-ONLY"
-                                    background="#f1f3f4"
-                                    color="#3c4043"
+                                    background="var(--bg-muted)"
+                                    color="var(--text-secondary)"
                                 />
                                 <Badge
                                     label={
@@ -403,17 +403,17 @@ function Browse({ onNavigate }: BrowseProps) {
                                     }
                                     background={
                                         status.connected
-                                            ? "#e6f4ea"
+                                            ? "var(--ok-bg)"
                                             : status.configured
-                                              ? "#fef7e0"
-                                              : "#f1f3f4"
+                                              ? "var(--warn-bg)"
+                                              : "var(--bg-muted)"
                                     }
                                     color={
                                         status.connected
-                                            ? "#137333"
+                                            ? "var(--ok-fg)"
                                             : status.configured
-                                              ? "#b06000"
-                                              : "#5f6368"
+                                              ? "var(--warn-fg)"
+                                              : "var(--text-muted)"
                                     }
                                 />
                             </>
@@ -448,7 +448,7 @@ function Browse({ onNavigate }: BrowseProps) {
                             fontSize: "14px",
                         }}
                     >
-                        <dt style={{ color: "#5f6368" }}>Target</dt>
+                        <dt style={{ color: "var(--text-muted)" }}>Target</dt>
                         <dd
                             style={{
                                 margin: 0,
@@ -462,7 +462,7 @@ function Browse({ onNavigate }: BrowseProps) {
 
                         {status.source_type === "smb" && (
                             <>
-                                <dt style={{ color: "#5f6368" }}>Account</dt>
+                                <dt style={{ color: "var(--text-muted)" }}>Account</dt>
                                 <dd style={{ margin: 0 }}>
                                     {status.username ?? "Anonymous"} (
                                     {status.credentials_configured
@@ -473,7 +473,7 @@ function Browse({ onNavigate }: BrowseProps) {
                             </>
                         )}
 
-                        <dt style={{ color: "#5f6368" }}>Status</dt>
+                        <dt style={{ color: "var(--text-muted)" }}>Status</dt>
                         <dd style={{ margin: 0 }}>
                             {status.message}
                             {status.latency_ms !== null
@@ -483,7 +483,7 @@ function Browse({ onNavigate }: BrowseProps) {
 
                         {status.checked_at && (
                             <>
-                                <dt style={{ color: "#5f6368" }}>
+                                <dt style={{ color: "var(--text-muted)" }}>
                                     Last checked
                                 </dt>
                                 <dd style={{ margin: 0 }}>
@@ -502,10 +502,10 @@ function Browse({ onNavigate }: BrowseProps) {
                                 marginTop: "20px",
                                 padding: "16px",
                                 borderRadius: "8px",
-                                background: "#f8f9fa",
+                                background: "var(--bg-subtle)",
                                 border: "1px solid #e8eaed",
                                 fontSize: "13px",
-                                color: "#3c4043",
+                                color: "var(--text-secondary)",
                             }}
                         >
                             <strong>
@@ -517,8 +517,8 @@ function Browse({ onNavigate }: BrowseProps) {
                                     margin: "10px 0 0",
                                     padding: "12px",
                                     borderRadius: "6px",
-                                    background: "#ffffff",
-                                    border: "1px solid #dfe1e5",
+                                    background: "var(--bg-surface)",
+                                    border: "1px solid var(--border)",
                                     overflowX: "auto",
                                     fontSize: "12px",
                                 }}
@@ -555,11 +555,11 @@ BILDER_SMB_PASSWORD=change-me`}
                                   : "1px solid #aecbfa",
                         background:
                             scanJob.status === "completed"
-                                ? "#e6f4ea"
+                                ? "var(--ok-bg)"
                                 : scanJob.status === "failed"
-                                  ? "#fce8e6"
+                                  ? "var(--err-bg)"
                                   : "#e8f0fe",
-                        color: "#202124",
+                        color: "var(--text-primary)",
                         fontSize: "14px",
                     }}
                 >
@@ -590,7 +590,7 @@ BILDER_SMB_PASSWORD=change-me`}
                                 style={{
                                     marginTop: "4px",
                                     fontSize: "13px",
-                                    color: "#3c4043",
+                                    color: "var(--text-secondary)",
                                 }}
                             >
                                 {scanJob.files_processed.toLocaleString()}
@@ -663,7 +663,7 @@ BILDER_SMB_PASSWORD=change-me`}
                                             style={{
                                                 fontSize: "12px",
                                                 fontWeight: 700,
-                                                color: "#1e3a8a",
+                                                color: "var(--link)",
                                                 fontFamily:
                                                     "ui-monospace, SFMono-Regular, Menlo, monospace",
                                                 minWidth: "46px",
@@ -726,7 +726,7 @@ BILDER_SMB_PASSWORD=change-me`}
                                     : "1px solid #dfe1e5",
                             background:
                                 estimateJob.status === "failed"
-                                    ? "#fce8e6"
+                                    ? "var(--err-bg)"
                                     : "#ffffff",
                             fontSize: "14px",
                         }}
@@ -752,7 +752,7 @@ BILDER_SMB_PASSWORD=change-me`}
                                     style={{
                                         marginTop: "4px",
                                         fontSize: "13px",
-                                        color: "#5f6368",
+                                        color: "var(--text-muted)",
                                     }}
                                 >
                                     {estimateJob.folders_visited.toLocaleString()}{" "}
@@ -787,8 +787,8 @@ BILDER_SMB_PASSWORD=change-me`}
                     style={{
                         padding: "14px 16px",
                         borderRadius: "8px",
-                        background: "#fce8e6",
-                        color: "#a50e0e",
+                        background: "var(--err-bg)",
+                        color: "var(--err-fg)",
                         marginBottom: "20px",
                         fontSize: "14px",
                     }}
@@ -801,8 +801,8 @@ BILDER_SMB_PASSWORD=change-me`}
             {listing && (
                 <section
                     style={{
-                        background: "#ffffff",
-                        border: "1px solid #dfe1e5",
+                        background: "var(--bg-surface)",
+                        border: "1px solid var(--border)",
                         borderRadius: "10px",
                         padding: "24px",
                     }}
@@ -940,14 +940,14 @@ BILDER_SMB_PASSWORD=change-me`}
                                 gap: "12px",
                                 padding: "14px 16px",
                                 borderRadius: "8px",
-                                background: "#f8f9fa",
+                                background: "var(--bg-subtle)",
                                 border: "1px solid #e8eaed",
                                 marginBottom: "16px",
                                 fontSize: "13px",
                             }}
                         >
                             <div>
-                                <div style={{ color: "#5f6368" }}>
+                                <div style={{ color: "var(--text-muted)" }}>
                                     Total folders
                                 </div>
                                 <strong style={{ fontSize: "18px" }}>
@@ -955,7 +955,7 @@ BILDER_SMB_PASSWORD=change-me`}
                                 </strong>
                             </div>
                             <div>
-                                <div style={{ color: "#5f6368" }}>
+                                <div style={{ color: "var(--text-muted)" }}>
                                     Total files
                                 </div>
                                 <strong style={{ fontSize: "18px" }}>
@@ -963,7 +963,7 @@ BILDER_SMB_PASSWORD=change-me`}
                                 </strong>
                             </div>
                             <div>
-                                <div style={{ color: "#5f6368" }}>
+                                <div style={{ color: "var(--text-muted)" }}>
                                     Total size
                                 </div>
                                 <strong style={{ fontSize: "18px" }}>
@@ -971,7 +971,7 @@ BILDER_SMB_PASSWORD=change-me`}
                                 </strong>
                             </div>
                             <div>
-                                <div style={{ color: "#5f6368" }}>
+                                <div style={{ color: "var(--text-muted)" }}>
                                     Est. full scan (@{" "}
                                     {matchingEstimate.assumed_mb_per_sec} MB/s)
                                 </div>
@@ -982,7 +982,7 @@ BILDER_SMB_PASSWORD=change-me`}
                                 </strong>
                             </div>
                             <div>
-                                <div style={{ color: "#5f6368" }}>
+                                <div style={{ color: "var(--text-muted)" }}>
                                     Estimate took
                                 </div>
                                 <strong style={{ fontSize: "18px" }}>
@@ -1004,7 +1004,7 @@ BILDER_SMB_PASSWORD=change-me`}
                             gap: "12px",
                             flexWrap: "wrap",
                             fontSize: "13px",
-                            color: "#5f6368",
+                            color: "var(--text-muted)",
                             marginBottom: "16px",
                         }}
                     >
@@ -1040,8 +1040,8 @@ BILDER_SMB_PASSWORD=change-me`}
                             style={{
                                 padding: "24px",
                                 borderRadius: "8px",
-                                background: "#f8f9fa",
-                                color: "#5f6368",
+                                background: "var(--bg-subtle)",
+                                color: "var(--text-muted)",
                                 textAlign: "center",
                                 fontSize: "14px",
                             }}
@@ -1079,15 +1079,15 @@ BILDER_SMB_PASSWORD=change-me`}
                                         }
                                         style={{
                                             border: isSelected
-                                                ? "1px solid #1a73e8"
+                                                ? "1px solid var(--accent)"
                                                 : scanned
-                                                  ? "1px solid #a8dab5"
-                                                  : "1px solid #dfe1e5",
+                                                  ? "1px solid var(--ok-border)"
+                                                  : "1px solid var(--border)",
                                             background: isSelected
-                                                ? "#f0f6ff"
+                                                ? "var(--accent-soft)"
                                                 : scanned
-                                                  ? "#f6fbf7"
-                                                  : "#ffffff",
+                                                  ? "var(--ok-bg)"
+                                                  : "var(--bg-surface)",
                                             borderRadius: "8px",
                                             padding: "14px",
                                             cursor: "pointer",
@@ -1119,8 +1119,8 @@ BILDER_SMB_PASSWORD=change-me`}
                                                 {scanned && (
                                                     <Badge
                                                         label="✓ SCANNED"
-                                                        background="#e6f4ea"
-                                                        color="#137333"
+                                                        background="var(--ok-bg)"
+                                                        color="var(--ok-fg)"
                                                     />
                                                 )}
                                             </div>
@@ -1129,7 +1129,7 @@ BILDER_SMB_PASSWORD=change-me`}
                                                     style={{
                                                         marginTop: "5px",
                                                         fontSize: "12px",
-                                                        color: "#137333",
+                                                        color: "var(--ok-fg)",
                                                     }}
                                                 >
                                                     {scanned.present_files.toLocaleString()}{" "}
@@ -1144,7 +1144,7 @@ BILDER_SMB_PASSWORD=change-me`}
                                                     style={{
                                                         marginTop: "6px",
                                                         fontSize: "12px",
-                                                        color: "#3c4043",
+                                                        color: "var(--text-secondary)",
                                                         lineHeight: 1.5,
                                                     }}
                                                 >
@@ -1160,7 +1160,7 @@ BILDER_SMB_PASSWORD=change-me`}
                                                     </div>
                                                     <div
                                                         style={{
-                                                            color: "#5f6368",
+                                                            color: "var(--text-muted)",
                                                         }}
                                                     >
                                                         {est.folder_count.toLocaleString()}{" "}
@@ -1177,7 +1177,7 @@ BILDER_SMB_PASSWORD=change-me`}
                                                         style={{
                                                             marginTop: "4px",
                                                             fontSize: "12px",
-                                                            color: "#5f6368",
+                                                            color: "var(--text-muted)",
                                                         }}
                                                     >
                                                         Updated{" "}
@@ -1211,17 +1211,17 @@ BILDER_SMB_PASSWORD=change-me`}
                                                         padding: "5px 10px",
                                                         borderRadius: "6px",
                                                         border: scanned
-                                                            ? "1px solid #137333"
-                                                            : "1px solid #1a73e8",
+                                                            ? "1px solid var(--ok-border)"
+                                                            : "1px solid var(--accent-border)",
                                                         background:
                                                             isScanRunning
-                                                                ? "#e8eaed"
-                                                                : "#ffffff",
+                                                                ? "var(--bg-muted)"
+                                                                : "var(--bg-surface)",
                                                         color: isScanRunning
-                                                            ? "#80868b"
+                                                            ? "var(--text-faint)"
                                                             : scanned
-                                                              ? "#137333"
-                                                              : "#1a73e8",
+                                                              ? "var(--ok-fg)"
+                                                              : "var(--link)",
                                                         fontSize: "12px",
                                                         fontWeight: 600,
                                                         cursor: isScanRunning
@@ -1244,9 +1244,9 @@ BILDER_SMB_PASSWORD=change-me`}
                                                 style={{
                                                     padding: "5px 10px",
                                                     borderRadius: "6px",
-                                                    border: "1px solid #dadce0",
-                                                    background: "#ffffff",
-                                                    color: "#3c4043",
+                                                    border: "1px solid var(--border-strong)",
+                                                    background: "var(--bg-surface)",
+                                                    color: "var(--text-secondary)",
                                                     fontSize: "12px",
                                                     cursor: "pointer",
                                                 }}
@@ -1266,8 +1266,8 @@ BILDER_SMB_PASSWORD=change-me`}
                                 marginTop: "20px",
                                 padding: "16px",
                                 borderRadius: "8px",
-                                background: "#f8f9fa",
-                                border: "1px solid #dfe1e5",
+                                background: "var(--bg-subtle)",
+                                border: "1px solid var(--border)",
                                 fontSize: "13px",
                             }}
                         >
@@ -1306,7 +1306,7 @@ BILDER_SMB_PASSWORD=change-me`}
                             </div>
                             <div
                                 style={{
-                                    color: "#5f6368",
+                                    color: "var(--text-muted)",
                                     marginBottom: "8px",
                                 }}
                             >
@@ -1319,8 +1319,8 @@ BILDER_SMB_PASSWORD=change-me`}
                                     margin: 0,
                                     padding: "10px 12px",
                                     borderRadius: "6px",
-                                    background: "#ffffff",
-                                    border: "1px solid #dfe1e5",
+                                    background: "var(--bg-surface)",
+                                    border: "1px solid var(--border)",
                                     overflowX: "auto",
                                     fontSize: "12px",
                                 }}
@@ -1341,7 +1341,7 @@ function primaryButtonStyle(disabled: boolean) {
     return {
         padding: "8px 14px",
         borderRadius: "7px",
-        border: disabled ? "1px solid #dadce0" : "1px solid #1a73e8",
+        border: disabled ? "1px solid var(--border-strong)" : "1px solid #1a73e8",
         background: disabled ? "#e8eaed" : "#1a73e8",
         color: disabled ? "#5f6368" : "#ffffff",
         fontWeight: 600,
@@ -1354,8 +1354,8 @@ function secondaryButtonStyle(disabled: boolean) {
     return {
         padding: "8px 14px",
         borderRadius: "7px",
-        border: "1px solid #dadce0",
-        background: disabled ? "#f1f3f4" : "#ffffff",
+        border: "1px solid var(--border-strong)",
+        background: disabled ? "var(--bg-muted)" : "var(--bg-surface)",
         color: disabled ? "#80868b" : "#202124",
         fontWeight: 500,
         fontSize: "13px",

@@ -505,8 +505,13 @@ export interface ArchiveStatistics {
         clusters_by_type: Record<string, number>;
         proposals_by_status: Record<string, number>;
     };
-    cameras: Array<{ name: string; count: number }>;
-    lenses: Array<{ name: string; count: number }>;
+    cameras: Array<{ name: string; count: number; raw_names?: string[] }>;
+    cameras_all?: Array<{ name: string; count: number; raw_names?: string[] }>;
+    cameras_total_distinct?: number;
+    cameras_total_raw_distinct?: number;
+    lenses: Array<{ name: string; count: number; raw_names?: string[] }>;
+    lenses_all?: Array<{ name: string; count: number; raw_names?: string[] }>;
+    lenses_total_distinct?: number;
     formats: Array<{ format: string; count: number; total_bytes: number }>;
     findings_by_classification: Array<{ classification: string; count: number }>;
     years: Array<{ year: string; count: number }>;
@@ -527,6 +532,119 @@ export async function getArchiveStatistics(): Promise<ArchiveStatistics> {
     return request<ArchiveStatistics>("/api/statistics");
 }
 
+export function getDiagnosticsExportJsonUrl(): string {
+    return `${API_BASE_URL}/api/system/diagnostics-export?format=json`;
+}
+
+export interface DiagnosticsTableRow {
+    table: string;
+    rows: number;
+    table_kb: number;
+    index_kb: number;
+    total_kb: number;
+    share_percent: number;
+}
+
+export interface DiagnosticsExportReport {
+    schema: string;
+    privacy_notice: string;
+    generated_at: string;
+    runtime: {
+        bilder_version: string;
+        python_version: string;
+        platform_system: string;
+        platform_machine: string;
+        cpu_count: number | null;
+        pillow_available: boolean;
+        heif_supported: boolean;
+    };
+    sqlite: {
+        sqlite_version: string;
+        page_size_bytes: number;
+        page_count: number;
+        total_kb: number;
+        journal_mode: string;
+        index_count: number;
+        tables: DiagnosticsTableRow[];
+    };
+    archive: ArchiveStatistics["archive"];
+    thumbnails: Omit<ArchiveStatistics["thumbnails"], "path">;
+    metadata: ArchiveStatistics["metadata"];
+    analysis: ArchiveStatistics["analysis"];
+    curation: ArchiveStatistics["curation"];
+    preservation: {
+        operations_by_status: Record<string, number>;
+        operations_by_type: Record<string, number>;
+    };
+    formats: ArchiveStatistics["formats"];
+    findings_by_classification: ArchiveStatistics["findings_by_classification"];
+    cameras_summary: {
+        distinct_normalized: number;
+        distinct_raw: number;
+        top_15: Array<{ name: string; count: number }>;
+    };
+    lenses_summary: {
+        distinct_total: number;
+        top_10: Array<{ name: string; count: number }>;
+    };
+    years: ArchiveStatistics["years"];
+}
+
+export async function getDiagnosticsExportMarkdown(): Promise<{
+    markdown: string;
+    report: DiagnosticsExportReport;
+}> {
+    return request("/api/system/diagnostics-export?format=markdown");
+}
+
+export interface MetadataBackfillStatus {
+    status: "idle" | "running" | "completed" | "cancelled" | "failed";
+    scope: string;
+    phase: string | null;
+    phase_detail: string | null;
+    files_processed: number;
+    total_files: number;
+    progress_percent: number | null;
+    items_per_second: number | null;
+    eta_seconds: number | null;
+    current_file: string | null;
+    observations_added: number;
+    gps_gained: number;
+    started_at: string | null;
+    completed_at: string | null;
+    error: string | null;
+    result: Record<string, unknown> | null;
+}
+
+export async function getMetadataBackfillStatus(): Promise<MetadataBackfillStatus> {
+    return request<MetadataBackfillStatus>("/api/system/backfill-metadata");
+}
+
+export async function startMetadataBackfill(
+    scope: "missing_or_heif" | "heif_only" | "all" = "missing_or_heif",
+): Promise<MetadataBackfillStatus> {
+    return request<MetadataBackfillStatus>("/api/system/backfill-metadata", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ scope }),
+    });
+}
+
+export async function cancelMetadataBackfill(): Promise<MetadataBackfillStatus> {
+    return request<MetadataBackfillStatus>(
+        "/api/system/backfill-metadata/cancel",
+        { method: "POST" },
+    );
+}
+
+export async function optimizeCatalogDatabase(): Promise<{
+    optimized: boolean;
+    journal_mode: string;
+    database_size_bytes: number;
+}> {
+    return request("/api/system/maintenance/optimize", { method: "POST" });
+}
+
 export async function getSystemInfo(): Promise<SystemInfo> {
     if (FORCE_WASM) {
         return getWasmSystemInfo();
@@ -539,7 +657,7 @@ export async function getUpdateStatus(refresh = false): Promise<UpdateStatus> {
     if (FORCE_WASM) {
         return {
             repo: "kreier/bilder",
-            current_version: "0.9.0",
+            current_version: "1.0.0",
             latest_version: null,
             latest_tag: null,
             release_name: null,

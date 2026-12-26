@@ -385,7 +385,7 @@ function MapView() {
                     <p
                         style={{
                             marginTop: "8px",
-                            color: "#64748b",
+                            color: "var(--text-muted)",
                             fontSize: "14.5px",
                         }}
                     >
@@ -408,10 +408,10 @@ function MapView() {
                         aria-label="Map layer style"
                         style={{
                             display: "inline-flex",
-                            border: "1px solid #cbd5e1",
+                            border: "1px solid var(--border-strong)",
                             borderRadius: "8px",
                             overflow: "hidden",
-                            background: "#ffffff",
+                            background: "var(--bg-surface)",
                         }}
                     >
                         <button
@@ -426,7 +426,7 @@ function MapView() {
                                 background:
                                     layerMode === "osm" ? "#2563eb" : "#ffffff",
                                 color:
-                                    layerMode === "osm" ? "#ffffff" : "#334155",
+                                    layerMode === "osm" ? "#ffffff" : "var(--text-secondary)",
                                 cursor: "pointer",
                             }}
                         >
@@ -459,7 +459,7 @@ function MapView() {
 
             {error && <ErrorBanner message={error} />}
             {!error && !data && (
-                <p style={{ color: "#64748b" }}>Loading GPS clusters…</p>
+                <p style={{ color: "var(--text-muted)" }}>Loading GPS clusters…</p>
             )}
 
             {!error && data && data.total_gps_photos === 0 && (
@@ -484,7 +484,7 @@ function MapView() {
                                 gap: "10px",
                                 marginBottom: "10px",
                                 fontSize: "13px",
-                                color: "#475569",
+                                color: "var(--text-secondary)",
                             }}
                         >
                             <div>
@@ -514,7 +514,7 @@ function MapView() {
                                     <span
                                         style={{
                                             ...monoStyle,
-                                            color: "#1d4ed8",
+                                            color: "var(--link)",
                                             fontWeight: 600,
                                         }}
                                     >
@@ -599,9 +599,11 @@ function MapView() {
                                 height: `${MAP_HEIGHT}px`,
                                 borderRadius: "10px",
                                 overflow: "hidden",
-                                border: "1px solid #cbd5e1",
+                                border: "1px solid var(--border-strong)",
                                 background:
-                                    layerMode === "osm" ? "#cbd5e1" : "#e0f2fe",
+                                    layerMode === "osm"
+                                        ? "var(--map-osm-bg)"
+                                        : "var(--map-ocean)",
                                 cursor: isDragging ? "grabbing" : "grab",
                                 userSelect: "none",
                                 touchAction: "none",
@@ -612,6 +614,7 @@ function MapView() {
                                 visibleTiles.map((tile) => (
                                     <img
                                         key={tile.key}
+                                        className="bilder-osm-tile"
                                         src={tile.url}
                                         alt=""
                                         draggable={false}
@@ -660,7 +663,7 @@ function MapView() {
                                                     x2={viewportWidth}
                                                     y1={y}
                                                     y2={y}
-                                                    stroke="#bae6fd"
+                                                    stroke="var(--map-grid)"
                                                     strokeWidth={
                                                         lat === 0 ? 1.4 : 0.8
                                                     }
@@ -703,7 +706,7 @@ function MapView() {
                                                         x2={x}
                                                         y1={0}
                                                         y2={MAP_HEIGHT}
-                                                        stroke="#bae6fd"
+                                                        stroke="var(--map-grid)"
                                                         strokeWidth={0.8}
                                                         strokeDasharray="5 5"
                                                     />
@@ -743,13 +746,13 @@ function MapView() {
                                                                     }
                                                                     fill={
                                                                         isHov
-                                                                            ? "#dbeafe"
-                                                                            : "#f8fafc"
+                                                                            ? "var(--map-land-hover)"
+                                                                            : "var(--map-land)"
                                                                     }
                                                                     stroke={
                                                                         isHov
-                                                                            ? "#3b82f6"
-                                                                            : "#94a3b8"
+                                                                            ? "var(--map-border-hover)"
+                                                                            : "var(--map-border)"
                                                                     }
                                                                     strokeWidth={
                                                                         isHov
@@ -792,7 +795,7 @@ function MapView() {
                                                 key={`glat-lbl-${lat}`}
                                                 x={10}
                                                 y={y - 4}
-                                                fill="#0369a1"
+                                                fill="var(--map-label)"
                                                 fontSize={10}
                                                 style={{
                                                     pointerEvents: "none",
@@ -827,7 +830,7 @@ function MapView() {
                                                     key={`glon-lbl-${lon}`}
                                                     x={x + 4}
                                                     y={16}
-                                                    fill="#0369a1"
+                                                    fill="var(--map-label)"
                                                     fontSize={10}
                                                     style={{
                                                         pointerEvents: "none",
@@ -944,8 +947,8 @@ function MapView() {
                                         flexDirection: "column",
                                         borderRadius: "8px",
                                         overflow: "hidden",
-                                        border: "1px solid #cbd5e1",
-                                        background: "#ffffff",
+                                        border: "1px solid var(--border-strong)",
+                                        background: "var(--bg-surface)",
                                         boxShadow:
                                             "0 2px 8px rgba(15, 23, 42, 0.14)",
                                     }}
@@ -972,7 +975,7 @@ function MapView() {
                                         }
                                         style={{
                                             ...mapControlBtnStyle,
-                                            borderTop: "1px solid #e2e8f0",
+                                            borderTop: "1px solid var(--border)",
                                         }}
                                     >
                                         −
@@ -985,9 +988,9 @@ function MapView() {
                                     style={{
                                         padding: "5px 9px",
                                         borderRadius: "8px",
-                                        border: "1px solid #cbd5e1",
-                                        background: "#ffffff",
-                                        color: "#0f172a",
+                                        border: "1px solid var(--border-strong)",
+                                        background: "var(--bg-surface)",
+                                        color: "var(--text-primary)",
                                         fontSize: "11.5px",
                                         fontWeight: 600,
                                         cursor: "pointer",
@@ -1008,9 +1011,9 @@ function MapView() {
                                     zIndex: 30,
                                     padding: "3px 8px",
                                     borderRadius: "6px",
-                                    background: "rgba(255, 255, 255, 0.88)",
+                                    background: "var(--bg-surface)",
                                     fontSize: "11px",
-                                    color: "#475569",
+                                    color: "var(--text-secondary)",
                                 }}
                             >
                                 {layerMode === "osm" ? (
@@ -1020,7 +1023,7 @@ function MapView() {
                                             href="https://www.openstreetmap.org/copyright"
                                             target="_blank"
                                             rel="noreferrer"
-                                            style={{ color: "#1d4ed8" }}
+                                            style={{ color: "var(--link)" }}
                                         >
                                             OpenStreetMap contributors
                                         </a>
@@ -1030,7 +1033,7 @@ function MapView() {
                                         {hoveredCountry && (
                                             <strong
                                                 style={{
-                                                    color: "#0f172a",
+                                                    color: "var(--text-primary)",
                                                     marginRight: "8px",
                                                 }}
                                             >
@@ -1090,7 +1093,7 @@ function MapView() {
                                     flexWrap: "wrap",
                                     gap: "10px",
                                     fontSize: "13.5px",
-                                    color: "#475569",
+                                    color: "var(--text-secondary)",
                                 }}
                             >
                                 <div
@@ -1184,8 +1187,8 @@ const mapControlBtnStyle = {
     width: "34px",
     height: "32px",
     border: "none",
-    background: "#ffffff",
-    color: "#0f172a",
+    background: "var(--bg-surface)",
+    color: "var(--text-primary)",
     fontSize: "18px",
     fontWeight: 700,
     cursor: "pointer",

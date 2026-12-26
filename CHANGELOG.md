@@ -4,6 +4,31 @@ All notable changes to Bilder are documented here.
 
 Bilder is in active early development. The changelog records development milestones, architectural freezes, and releases.
 
+## v1.0.0 — First Stable Release: HEIC/HEIF & CR3 EXIF/GPS, Welcoming Overview, Dark Mode, Diagnostics Export & Pi 4 Scaling (2026-12-27)
+
+### HEIC/HEIF, Canon CR3 & XMP GPS + No-Rehash Metadata Backfill
+- Added pure-Python ISO-BMFF header extraction in [`src/bilder/metadata_extract.py`](src/bilder/metadata_extract.py) for **`.heic` / `.heif`** (iPhone, Samsung Galaxy) and **Canon `.cr3`**, extracting full EXIF dates, camera/lens, exposure, dimensions (`ispe`), embedded XMP, and **GPS coordinates** with zero native dependencies.
+- Added XMP GPS coordinate & altitude parsing (`exif:GPSLatitude`, `exif:GPSLongitude`, `exif:GPSAltitude`) in [`src/bilder/metadata_extract.py`](src/bilder/metadata_extract.py).
+- Added `pillow-heif` support in [`pyproject.toml`](pyproject.toml), [`src/bilder/thumbnails.py`](src/bilder/thumbnails.py), [`src/bilder/perceptual.py`](src/bilder/perceptual.py), and [`src/bilder/collections.py`](src/bilder/collections.py) for HEIC/HEIF cached WebP thumbnails, browser previews, and perceptual hashing (plus RAW embedded JPEG perceptual hashing and faster WebP `method=2` encoding).
+- Added a header-only **Metadata Backfill** background job (`backfill_catalog_metadata` in [`src/bilder/metadata.py`](src/bilder/metadata.py), `/api/system/backfill-metadata`, UI in [`System.tsx`](frontend/src/pages/System.tsx)) to extract EXIF/GPS for existing HEIC/CR3/XMP files without re-hashing the photo archive.
+
+### Welcoming Overview, Dark Mode, Lightbox Ratings & Responsive Layout
+- Redesigned [`frontend/src/pages/Overview.tsx`](frontend/src/pages/Overview.tsx) with a Quick Search bar, clickable **Archive Health** cards, **On This Day** memories strip, **Recently Captured** strip, **Rediscover Memories (Shuffle ↻)** strip with inline lightbox, and `GET /api/overview/highlights` ([`src/bilder/collections.py`](src/bilder/collections.py)).
+- Added a unified CSS-variable **Light / Dark Mode** theme system across all pages and inspector views ([`frontend/src/styles.css`](frontend/src/styles.css), [`AppLayout.tsx`](frontend/src/layouts/AppLayout.tsx), [`shared.tsx`](frontend/src/pages/inspector/shared.tsx)), including dark-adapted OpenStreetMap tiles and a dedicated dark palette for the offline Natural Earth vector map ([`MapView.tsx`](frontend/src/pages/MapView.tsx)), plus a responsive mobile/tablet navigation drawer.
+- Added 1-click reversible **5-Star Ratings** (backed by ADR 0002 manual overrides) in [`PhotoGallery.tsx`](frontend/src/components/PhotoGallery.tsx) and hash query-parameter deep-linking in [`Search.tsx`](frontend/src/pages/Search.tsx).
+
+### SQLite WAL Concurrency, Preservation Speedup & Scoped Multi-Worker Analysis
+- Enabled SQLite **WAL mode** (`PRAGMA journal_mode = WAL`, `synchronous = NORMAL`, `busy_timeout = 5000`) in [`src/bilder/catalog.py`](src/bilder/catalog.py) and added a safe `POST /api/system/maintenance/optimize` WAL checkpoint action.
+- Eliminated correlated per-file `file_version` subqueries and per-operation `fsync` commits in [`src/bilder/preservation.py`](src/bilder/preservation.py), cutting Pi 4 recommendation analysis from ~15s to seconds, and upgraded [`Preservation.tsx`](frontend/src/pages/Preservation.tsx) with an elapsed progress banner + anticipated-time hint, 50/page pagination, compact photo thumbnails, and bulk approve/reject (`POST /api/preservation/operations/bulk-decide`).
+- Added optional **Year**, **Folder prefix**, and **Workers (1–4)** multi-threaded Pillow decoding controls to [`src/bilder/analysis.py`](src/bilder/analysis.py) and [`Analysis.tsx`](frontend/src/pages/Analysis.tsx).
+
+### Statistics Upgrades & Privacy-Safe Diagnostics Hub
+- Adopted EXIF camera-name normalization in [`src/bilder/statistics.py`](src/bilder/statistics.py) and updated [`Statistics.tsx`](frontend/src/pages/Statistics.tsx) to show exact distinct totals (`Top 25 of N Camera Models`, `Top 20 of N Lenses`), a searchable **Show All** multi-column view, and click-to-search links on cameras and formats.
+- Upgraded [`Diagnostics.tsx`](frontend/src/pages/Diagnostics.tsx) with live runtime/decoder checks, the full SQLite **`dbstat`** storage breakdown table, SQLite WAL maintenance, and one-click **Privacy-Safe Diagnostics Export** (`GET /api/system/diagnostics-export`, Markdown + JSON — guaranteed zero filenames, paths, or GPS coordinates).
+- Added synthetic verification tests in [`tests/test_v1_features.py`](tests/test_v1_features.py).
+
+---
+
 ## v0.9.0 — Live Progress/ETA, Offline GPS Map, RAW Previews, Bulk Proposals & Curation Import (2026-12-26)
 
 ### Live Progress Bar, Speed & Adaptive ETA

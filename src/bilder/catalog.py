@@ -553,14 +553,27 @@ def _serialize_optional_json(payload: dict[str, Any] | str | None) -> str | None
 
 
 def connect_catalog(database_path: str | Path) -> sqlite3.Connection:
-    """Open a Phase 2 Bilder SQLite catalogue connection."""
+    """Open a Phase 2 Bilder SQLite catalogue connection with WAL concurrency."""
 
-    path = Path(database_path)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    raw = str(database_path)
+    if raw != ":memory:":
+        path = Path(database_path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        connection = sqlite3.connect(path, timeout=15.0)
+    else:
+        connection = sqlite3.connect(":memory:", timeout=15.0)
 
-    connection = sqlite3.connect(path)
     connection.row_factory = sqlite3.Row
     connection.execute("PRAGMA foreign_keys = ON")
+    connection.execute("PRAGMA busy_timeout = 5000")
+    if raw != ":memory:":
+        try:
+            connection.execute("PRAGMA journal_mode = WAL")
+            connection.execute("PRAGMA synchronous = NORMAL")
+            connection.execute("PRAGMA temp_store = MEMORY")
+        except sqlite3.OperationalError:
+            # Read-only filesystem or immutable snapshot — continue safely.
+            pass
     return connection
 
 

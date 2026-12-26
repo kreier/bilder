@@ -141,8 +141,8 @@ function Collections() {
                             onClick={() => void handleDelete(selectedCollection)}
                             style={{
                                 ...buttonStyle,
-                                color: "#b91c1c",
-                                borderColor: "#fecaca",
+                                color: "var(--err-fg)",
+                                borderColor: "var(--err-border)",
                             }}
                         >
                             Delete Collection
@@ -155,18 +155,18 @@ function Collections() {
                         {selectedCollection.name}
                     </h1>
                     {selectedCollection.description && (
-                        <p style={{ marginTop: "6px", color: "#64748b" }}>
+                        <p style={{ marginTop: "6px", color: "var(--text-muted)" }}>
                             {selectedCollection.description}
                         </p>
                     )}
-                    <p style={{ marginTop: "6px", fontSize: "13px", color: "#64748b" }}>
+                    <p style={{ marginTop: "6px", fontSize: "13px", color: "var(--text-muted)" }}>
                         {selectedCollection.photo_count} logical photo(s) · Virtual
                         collection (files on disk remain untouched)
                     </p>
                 </div>
 
                 {error && <ErrorBanner message={error} />}
-                {!albumPhotos && <p style={{ color: "#64748b" }}>Loading photos…</p>}
+                {!albumPhotos && <p style={{ color: "var(--text-muted)" }}>Loading photos…</p>}
                 {albumPhotos && albumPhotos.photos.length === 0 && (
                     <EmptyState message="This collection is empty. Open any photo in Search or Timeline to add it here." />
                 )}
@@ -188,7 +188,7 @@ function Collections() {
                 <h1 style={{ margin: 0, fontSize: "32px", lineHeight: 1.2 }}>
                     Collections
                 </h1>
-                <p style={{ marginTop: "8px", color: "#64748b", fontSize: "14.5px" }}>
+                <p style={{ marginTop: "8px", color: "var(--text-muted)", fontSize: "14.5px" }}>
                     Virtual albums grouping logical Photos across folders without
                     moving or modifying any canonical files on disk.
                 </p>
@@ -235,7 +235,7 @@ function Collections() {
 
             {error && <ErrorBanner message={error} />}
             {!error && collections === null && (
-                <p style={{ color: "#64748b" }}>Loading collections…</p>
+                <p style={{ color: "var(--text-muted)" }}>Loading collections…</p>
             )}
             {!error && collections !== null && collections.length === 0 && (
                 <EmptyState message="No virtual collections yet. Create one above, then add photos from Search or Timeline." />
@@ -321,7 +321,7 @@ function Collections() {
                                             padding: 0,
                                             fontSize: "16px",
                                             fontWeight: 700,
-                                            color: "#0f172a",
+                                            color: "var(--text-primary)",
                                             cursor: "pointer",
                                             textAlign: "left",
                                         }}
@@ -338,7 +338,7 @@ function Collections() {
                                         style={{
                                             margin: 0,
                                             fontSize: "13px",
-                                            color: "#64748b",
+                                            color: "var(--text-muted)",
                                         }}
                                     >
                                         {col.description}

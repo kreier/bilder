@@ -26,41 +26,45 @@ export type NavigateInspectorFn = (
 ) => void;
 
 export const cardStyle: CSSProperties = {
-    background: "#ffffff",
-    border: "1px solid #e2e8f0",
+    background: "var(--bg-surface)",
+    border: "1px solid var(--border)",
     borderRadius: "10px",
     padding: "20px",
+    color: "var(--text-primary)",
 };
 
 export const tableCardStyle: CSSProperties = {
-    background: "#ffffff",
-    border: "1px solid #e2e8f0",
+    background: "var(--bg-surface)",
+    border: "1px solid var(--border)",
     borderRadius: "10px",
     overflowX: "auto",
+    color: "var(--text-primary)",
 };
 
 export const tableStyle: CSSProperties = {
     width: "100%",
     borderCollapse: "collapse",
     fontSize: "13.5px",
+    color: "var(--text-primary)",
 };
 
 export const thStyle: CSSProperties = {
     padding: "11px 14px",
     textAlign: "left",
-    color: "#64748b",
+    color: "var(--text-muted)",
     fontSize: "11.5px",
     fontWeight: 700,
     textTransform: "uppercase",
     letterSpacing: "0.05em",
-    borderBottom: "1px solid #e2e8f0",
+    borderBottom: "1px solid var(--border)",
     whiteSpace: "nowrap",
 };
 
 export const tdStyle: CSSProperties = {
     padding: "11px 14px",
-    borderBottom: "1px solid #f1f5f9",
+    borderBottom: "1px solid var(--border-subtle)",
     verticalAlign: "top",
+    color: "var(--text-primary)",
 };
 
 export const monoStyle: CSSProperties = {
@@ -71,18 +75,18 @@ export const monoStyle: CSSProperties = {
 export const inputStyle: CSSProperties = {
     padding: "8px 12px",
     borderRadius: "7px",
-    border: "1px solid #cbd5e1",
-    background: "#ffffff",
-    color: "#0f172a",
+    border: "1px solid var(--border-strong)",
+    background: "var(--bg-input)",
+    color: "var(--text-primary)",
     fontSize: "13.5px",
 };
 
 export const buttonStyle: CSSProperties = {
     padding: "7px 13px",
     borderRadius: "7px",
-    border: "1px solid #cbd5e1",
-    background: "#ffffff",
-    color: "#0f172a",
+    border: "1px solid var(--border-strong)",
+    background: "var(--bg-surface)",
+    color: "var(--text-primary)",
     fontSize: "13px",
     fontWeight: 600,
     cursor: "pointer",
@@ -143,36 +147,36 @@ export function shortHash(sha256: string | null | undefined, length = 12): strin
 }
 
 const BADGE_PALETTES: Record<string, { bg: string; fg: string; border: string }> = {
-    active: { bg: "#ecfdf5", fg: "#047857", border: "#a7f3d0" },
-    present: { bg: "#ecfdf5", fg: "#047857", border: "#a7f3d0" },
-    completed: { bg: "#ecfdf5", fg: "#047857", border: "#a7f3d0" },
-    classified: { bg: "#eff6ff", fg: "#1d4ed8", border: "#bfdbfe" },
-    running: { bg: "#eff6ff", fg: "#1d4ed8", border: "#bfdbfe" },
-    current: { bg: "#fffbeb", fg: "#b45309", border: "#fde68a" },
-    partial: { bg: "#fffbeb", fg: "#b45309", border: "#fde68a" },
-    quarantined: { bg: "#fffbeb", fg: "#b45309", border: "#fde68a" },
-    cancelled: { bg: "#f1f5f9", fg: "#475569", border: "#cbd5e1" },
-    excluded: { bg: "#f1f5f9", fg: "#475569", border: "#cbd5e1" },
-    retired: { bg: "#f1f5f9", fg: "#475569", border: "#cbd5e1" },
-    missing: { bg: "#fef2f2", fg: "#b91c1c", border: "#fecaca" },
-    failed: { bg: "#fef2f2", fg: "#b91c1c", border: "#fecaca" },
-    error: { bg: "#fef2f2", fg: "#b91c1c", border: "#fecaca" },
-    root_unavailable: { bg: "#fef2f2", fg: "#b91c1c", border: "#fecaca" },
-    hash_conflict: { bg: "#fef2f2", fg: "#b91c1c", border: "#fecaca" },
-    file_missing: { bg: "#fef2f2", fg: "#b91c1c", border: "#fecaca" },
-    photo_missing: { bg: "#fef2f2", fg: "#b91c1c", border: "#fecaca" },
-    file_modified: { bg: "#fffbeb", fg: "#b45309", border: "#fde68a" },
-    file_moved: { bg: "#f5f3ff", fg: "#6d28d9", border: "#ddd6fe" },
-    finding_classified: { bg: "#eff6ff", fg: "#1d4ed8", border: "#bfdbfe" },
-    finding_discovered: { bg: "#fffbeb", fg: "#b45309", border: "#fde68a" },
-    file_discovered: { bg: "#ecfdf5", fg: "#047857", border: "#a7f3d0" },
-    version_created: { bg: "#f0f9ff", fg: "#0369a1", border: "#bae6fd" },
-    manual: { bg: "#eff6ff", fg: "#1d4ed8", border: "#bfdbfe" },
-    xmp: { bg: "#f5f3ff", fg: "#6d28d9", border: "#ddd6fe" },
-    exif: { bg: "#ecfdf5", fg: "#047857", border: "#a7f3d0" },
-    external: { bg: "#f0f9ff", fg: "#0369a1", border: "#bae6fd" },
-    filesystem: { bg: "#f1f5f9", fg: "#475569", border: "#cbd5e1" },
-    inferred: { bg: "#fffbeb", fg: "#b45309", border: "#fde68a" },
+    active: { bg: "var(--ok-bg)", fg: "var(--ok-fg)", border: "var(--ok-border)" },
+    present: { bg: "var(--ok-bg)", fg: "var(--ok-fg)", border: "var(--ok-border)" },
+    completed: { bg: "var(--ok-bg)", fg: "var(--ok-fg)", border: "var(--ok-border)" },
+    classified: { bg: "var(--accent-soft)", fg: "var(--link)", border: "var(--accent-border)" },
+    running: { bg: "var(--accent-soft)", fg: "var(--link)", border: "var(--accent-border)" },
+    current: { bg: "var(--warn-bg)", fg: "var(--warn-fg)", border: "var(--warn-border)" },
+    partial: { bg: "var(--warn-bg)", fg: "var(--warn-fg)", border: "var(--warn-border)" },
+    quarantined: { bg: "var(--warn-bg)", fg: "var(--warn-fg)", border: "var(--warn-border)" },
+    cancelled: { bg: "var(--bg-muted)", fg: "var(--text-secondary)", border: "var(--border-strong)" },
+    excluded: { bg: "var(--bg-muted)", fg: "var(--text-secondary)", border: "var(--border-strong)" },
+    retired: { bg: "var(--bg-muted)", fg: "var(--text-secondary)", border: "var(--border-strong)" },
+    missing: { bg: "var(--err-bg)", fg: "var(--err-fg)", border: "var(--err-border)" },
+    failed: { bg: "var(--err-bg)", fg: "var(--err-fg)", border: "var(--err-border)" },
+    error: { bg: "var(--err-bg)", fg: "var(--err-fg)", border: "var(--err-border)" },
+    root_unavailable: { bg: "var(--err-bg)", fg: "var(--err-fg)", border: "var(--err-border)" },
+    hash_conflict: { bg: "var(--err-bg)", fg: "var(--err-fg)", border: "var(--err-border)" },
+    file_missing: { bg: "var(--err-bg)", fg: "var(--err-fg)", border: "var(--err-border)" },
+    photo_missing: { bg: "var(--err-bg)", fg: "var(--err-fg)", border: "var(--err-border)" },
+    file_modified: { bg: "var(--warn-bg)", fg: "var(--warn-fg)", border: "var(--warn-border)" },
+    file_moved: { bg: "var(--purple-bg)", fg: "var(--purple-fg)", border: "var(--purple-border)" },
+    finding_classified: { bg: "var(--accent-soft)", fg: "var(--link)", border: "var(--accent-border)" },
+    finding_discovered: { bg: "var(--warn-bg)", fg: "var(--warn-fg)", border: "var(--warn-border)" },
+    file_discovered: { bg: "var(--ok-bg)", fg: "var(--ok-fg)", border: "var(--ok-border)" },
+    version_created: { bg: "var(--sky-bg)", fg: "var(--sky-fg)", border: "var(--sky-border)" },
+    manual: { bg: "var(--accent-soft)", fg: "var(--link)", border: "var(--accent-border)" },
+    xmp: { bg: "var(--purple-bg)", fg: "var(--purple-fg)", border: "var(--purple-border)" },
+    exif: { bg: "var(--ok-bg)", fg: "var(--ok-fg)", border: "var(--ok-border)" },
+    external: { bg: "var(--sky-bg)", fg: "var(--sky-fg)", border: "var(--sky-border)" },
+    filesystem: { bg: "var(--bg-muted)", fg: "var(--text-secondary)", border: "var(--border-strong)" },
+    inferred: { bg: "var(--warn-bg)", fg: "var(--warn-fg)", border: "var(--warn-border)" },
 };
 
 export function StatusBadge({
@@ -183,9 +187,9 @@ export function StatusBadge({
     label?: string;
 }) {
     const palette = BADGE_PALETTES[value] ?? {
-        bg: "#f1f5f9",
-        fg: "#334155",
-        border: "#cbd5e1",
+        bg: "var(--bg-muted)",
+        fg: "var(--text-secondary)",
+        border: "var(--border-strong)",
     };
 
     return (
@@ -218,11 +222,11 @@ export function EntityLink({
     tone?: "blue" | "slate" | "purple" | "amber" | "red";
 }) {
     const tones = {
-        blue: { bg: "#eff6ff", fg: "#1d4ed8", border: "#bfdbfe" },
-        slate: { bg: "#f8fafc", fg: "#334155", border: "#cbd5e1" },
-        purple: { bg: "#f5f3ff", fg: "#6d28d9", border: "#ddd6fe" },
-        amber: { bg: "#fffbeb", fg: "#b45309", border: "#fde68a" },
-        red: { bg: "#fef2f2", fg: "#b91c1c", border: "#fecaca" },
+        blue: { bg: "var(--accent-soft)", fg: "var(--link)", border: "var(--accent-border)" },
+        slate: { bg: "var(--bg-subtle)", fg: "var(--text-secondary)", border: "var(--border-strong)" },
+        purple: { bg: "var(--purple-bg)", fg: "var(--purple-fg)", border: "var(--purple-border)" },
+        amber: { bg: "var(--warn-bg)", fg: "var(--warn-fg)", border: "var(--warn-border)" },
+        red: { bg: "var(--err-bg)", fg: "var(--err-fg)", border: "var(--err-border)" },
     }[tone];
 
     return (
@@ -272,9 +276,9 @@ export function HashChip({
                     ...monoStyle,
                     padding: "2px 7px",
                     borderRadius: "6px",
-                    border: "1px solid #cbd5e1",
-                    background: "#f8fafc",
-                    color: "#0f172a",
+                    border: "1px solid var(--border-strong)",
+                    background: "var(--bg-subtle)",
+                    color: "var(--text-primary)",
                     cursor: "pointer",
                     wordBreak: full ? "break-all" : undefined,
                     textAlign: "left",
@@ -292,8 +296,8 @@ export function HashChip({
                 ...monoStyle,
                 padding: "2px 6px",
                 borderRadius: "5px",
-                background: "#f1f5f9",
-                color: "#0f172a",
+                background: "var(--bg-code)",
+                color: "var(--text-primary)",
                 wordBreak: full ? "break-all" : undefined,
             }}
         >
@@ -336,9 +340,9 @@ export function ErrorBanner({ message }: { message: string }) {
             style={{
                 padding: "14px 16px",
                 borderRadius: "8px",
-                background: "#fef2f2",
-                border: "1px solid #fecaca",
-                color: "#991b1b",
+                background: "var(--err-bg)",
+                border: "1px solid var(--err-border)",
+                color: "var(--err-fg)",
                 fontSize: "14px",
                 marginBottom: "16px",
             }}
@@ -354,7 +358,7 @@ export function EmptyState({ message }: { message: string }) {
             style={{
                 ...cardStyle,
                 borderStyle: "dashed",
-                color: "#64748b",
+                color: "var(--text-muted)",
                 fontSize: "14px",
                 textAlign: "center",
                 padding: "28px",
@@ -373,7 +377,7 @@ export function JsonBlock({
     emptyLabel?: string;
 }) {
     if (data === null || data === undefined) {
-        return <span style={{ color: "#94a3b8", fontSize: "13px" }}>{emptyLabel}</span>;
+        return <span style={{ color: "var(--text-faint)", fontSize: "13px" }}>{emptyLabel}</span>;
     }
     const text =
         typeof data === "string" ? data : JSON.stringify(data, null, 2);
@@ -384,9 +388,9 @@ export function JsonBlock({
                 margin: 0,
                 padding: "12px 14px",
                 borderRadius: "8px",
-                background: "#f8fafc",
-                border: "1px solid #e2e8f0",
-                color: "#1e293b",
+                background: "var(--bg-subtle)",
+                border: "1px solid var(--border)",
+                color: "var(--text-primary)",
                 overflowX: "auto",
                 whiteSpace: "pre-wrap",
                 wordBreak: "break-word",
@@ -565,7 +569,7 @@ export function EventTable({
                                             style={{
                                                 ...monoStyle,
                                                 fontSize: "11.5px",
-                                                color: "#475569",
+                                                color: "var(--text-secondary)",
                                                 overflowWrap: "anywhere",
                                             }}
                                         >

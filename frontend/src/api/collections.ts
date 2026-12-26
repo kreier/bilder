@@ -295,3 +295,61 @@ export async function getMapPhotos(
     });
     return apiRequest<SearchResponse>(`/api/map/photos?${qs.toString()}`);
 }
+
+export interface OverviewHighlights {
+    month_day: string;
+    on_this_day_window: "exact" | "nearby";
+    on_this_day: PhotoCardItem[];
+    recent: PhotoCardItem[];
+    rediscover: PhotoCardItem[];
+    health: {
+        active_photos: number;
+        missing_photos: number;
+        present_files: number;
+        gps_photos: number;
+        gps_percent: number;
+        conflict_photos: number;
+        fingerprinted_photos: number;
+        analysis_percent: number;
+        pending_proposals: number;
+        pending_preservation: number;
+        collections: number;
+        tags: number;
+        people: number;
+        oldest_captured_at: string | null;
+        newest_captured_at: string | null;
+        database_size_bytes: number;
+    };
+}
+
+export async function getOverviewHighlights(
+    limit = 12,
+): Promise<OverviewHighlights> {
+    guardWasm();
+    return apiRequest<OverviewHighlights>(
+        `/api/overview/highlights?limit=${limit}`,
+    );
+}
+
+export async function setPhotoRating(
+    photoId: number,
+    rating: number,
+): Promise<void> {
+    guardWasm();
+    await apiRequest(`/api/photos/${photoId}/metadata`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+            field_name: "rating",
+            value: String(rating),
+            note: "Rated from photo lightbox",
+        }),
+    });
+}
+
+export async function clearPhotoRating(photoId: number): Promise<void> {
+    guardWasm();
+    await apiRequest(`/api/photos/${photoId}/metadata/rating`, {
+        method: "DELETE",
+    });
+}

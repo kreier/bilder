@@ -6,10 +6,12 @@ import {
     addPhotoTag,
     bulkAddPerson,
     bulkAddTag,
+    clearPhotoRating,
     getPhotoPreviewUrl,
     removePhotoFromCollection,
     removePhotoPerson,
     removePhotoTag,
+    setPhotoRating,
     type CollectionItem,
     type PhotoCardItem,
 } from "../api/collections";
@@ -229,7 +231,7 @@ export function PhotoGallery({
                                     background: selectMode
                                         ? "#2563eb"
                                         : "#ffffff",
-                                    color: selectMode ? "#ffffff" : "#0f172a",
+                                    color: selectMode ? "#ffffff" : "var(--text-primary)",
                                     borderColor: selectMode
                                         ? "#2563eb"
                                         : "#cbd5e1",
@@ -278,7 +280,7 @@ export function PhotoGallery({
                             <span
                                 style={{
                                     fontSize: "12.5px",
-                                    color: "#047857",
+                                    color: "var(--ok-fg)",
                                     fontWeight: 600,
                                 }}
                             >
@@ -289,7 +291,7 @@ export function PhotoGallery({
                             <span
                                 style={{
                                     fontSize: "12.5px",
-                                    color: "#b91c1c",
+                                    color: "var(--err-fg)",
                                     fontWeight: 600,
                                 }}
                             >
@@ -303,8 +305,8 @@ export function PhotoGallery({
                             style={{
                                 ...cardStyle,
                                 padding: "10px 14px",
-                                background: "#eff6ff",
-                                borderColor: "#bfdbfe",
+                                background: "var(--accent-soft)",
+                                borderColor: "var(--accent-border)",
                                 display: "flex",
                                 gap: "12px",
                                 flexWrap: "wrap",
@@ -312,7 +314,7 @@ export function PhotoGallery({
                             }}
                         >
                             <strong
-                                style={{ fontSize: "13px", color: "#1e3a8a" }}
+                                style={{ fontSize: "13px", color: "var(--link)" }}
                             >
                                 {activeCheckedIds.length} selected:
                             </strong>
@@ -648,7 +650,7 @@ function PhotoTile({
                 <div
                     style={{
                         fontWeight: 600,
-                        color: "#0f172a",
+                        color: "var(--text-primary)",
                         overflow: "hidden",
                         textOverflow: "ellipsis",
                         whiteSpace: "nowrap",
@@ -660,7 +662,7 @@ function PhotoTile({
                         `Photo #${photo.id}`}
                 </div>
 
-                <div style={{ color: "#64748b", fontSize: "11.5px" }}>
+                <div style={{ color: "var(--text-muted)", fontSize: "11.5px" }}>
                     {photo.captured_at
                         ? formatTimestamp(photo.captured_at).slice(0, 16)
                         : "Undated"}
@@ -805,7 +807,7 @@ function PhotoLightbox({
             <div
                 onClick={(e) => e.stopPropagation()}
                 style={{
-                    background: "#ffffff",
+                    background: "var(--bg-surface)",
                     borderRadius: "12px",
                     maxWidth: "1060px",
                     width: "100%",
@@ -953,7 +955,7 @@ function PhotoLightbox({
                                 style={{
                                     ...monoStyle,
                                     fontSize: "11.5px",
-                                    color: "#64748b",
+                                    color: "var(--text-muted)",
                                     marginTop: "3px",
                                     overflowWrap: "anywhere",
                                 }}
@@ -991,7 +993,7 @@ function PhotoLightbox({
                                 target="_blank"
                                 rel="noreferrer"
                                 style={{
-                                    color: "#475569",
+                                    color: "var(--text-secondary)",
                                     fontWeight: 600,
                                     fontSize: "12px",
                                     textDecoration: "none",
@@ -1004,7 +1006,7 @@ function PhotoLightbox({
                             href={`#/database/photos/${photo.id}`}
                             onClick={onClose}
                             style={{
-                                color: "#1d4ed8",
+                                color: "var(--link)",
                                 fontWeight: 600,
                                 textDecoration: "none",
                                 marginLeft: "auto",
@@ -1022,19 +1024,19 @@ function PhotoLightbox({
                             margin: 0,
                         }}
                     >
-                        <dt style={{ color: "#64748b" }}>Captured</dt>
+                        <dt style={{ color: "var(--text-muted)" }}>Captured</dt>
                         <dd style={{ margin: 0 }}>
                             {photo.captured_at
                                 ? formatTimestamp(photo.captured_at)
                                 : "—"}
                         </dd>
-                        <dt style={{ color: "#64748b" }}>Camera</dt>
+                        <dt style={{ color: "var(--text-muted)" }}>Camera</dt>
                         <dd style={{ margin: 0 }}>
                             {photo.camera_model ?? photo.camera_make ?? "—"}
                         </dd>
                         {photo.lens_model && (
                             <>
-                                <dt style={{ color: "#64748b" }}>Lens</dt>
+                                <dt style={{ color: "var(--text-muted)" }}>Lens</dt>
                                 <dd style={{ margin: 0 }}>
                                     {photo.lens_model}
                                 </dd>
@@ -1042,7 +1044,7 @@ function PhotoLightbox({
                         )}
                         {photo.width && photo.height && (
                             <>
-                                <dt style={{ color: "#64748b" }}>Dimensions</dt>
+                                <dt style={{ color: "var(--text-muted)" }}>Dimensions</dt>
                                 <dd style={{ margin: 0, ...monoStyle }}>
                                     {photo.width}×{photo.height}
                                 </dd>
@@ -1052,7 +1054,7 @@ function PhotoLightbox({
                             photo.gps_latitude !== null &&
                             photo.gps_longitude !== null && (
                                 <>
-                                    <dt style={{ color: "#64748b" }}>GPS</dt>
+                                    <dt style={{ color: "var(--text-muted)" }}>GPS</dt>
                                     <dd
                                         style={{
                                             margin: 0,
@@ -1071,7 +1073,7 @@ function PhotoLightbox({
                                             target="_blank"
                                             rel="noreferrer"
                                             style={{
-                                                color: "#1d4ed8",
+                                                color: "var(--link)",
                                                 fontWeight: 600,
                                                 fontSize: "12px",
                                                 textDecoration: "none",
@@ -1085,19 +1087,78 @@ function PhotoLightbox({
                     </dl>
 
                     {actionError && (
-                        <div style={{ color: "#b91c1c", fontSize: "12px" }}>
+                        <div style={{ color: "var(--err-fg)", fontSize: "12px" }}>
                             {actionError}
                         </div>
                     )}
 
+                    {/* Quick Rating (ADR 0002 reversible manual override) */}
+                    <div
+                        style={{
+                            borderTop: "1px solid var(--border)",
+                            paddingTop: "10px",
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            gap: "8px",
+                        }}
+                    >
+                        <strong style={{ fontSize: "12px", color: "var(--text-secondary)" }}>
+                            Rating
+                        </strong>
+                        <div style={{ display: "flex", alignItems: "center", gap: "3px" }}>
+                            {[1, 2, 3, 4, 5].map((star) => {
+                                const filled = (photo.rating ?? 0) >= star;
+                                return (
+                                    <button
+                                        key={star}
+                                        type="button"
+                                        title={
+                                            photo.rating === star
+                                                ? "Click to clear rating override"
+                                                : `Rate ${star} star${star === 1 ? "" : "s"}`
+                                        }
+                                        onClick={() => {
+                                            setActionError(null);
+                                            const req =
+                                                photo.rating === star
+                                                    ? clearPhotoRating(photo.id)
+                                                    : setPhotoRating(photo.id, star);
+                                            void req
+                                                .then(() => onChanged())
+                                                .catch((err: unknown) =>
+                                                    setActionError(
+                                                        err instanceof Error
+                                                            ? err.message
+                                                            : "Could not update rating.",
+                                                    ),
+                                                );
+                                        }}
+                                        style={{
+                                            border: "none",
+                                            background: "transparent",
+                                            cursor: "pointer",
+                                            fontSize: "16px",
+                                            lineHeight: 1,
+                                            padding: "2px",
+                                            color: filled ? "#f59e0b" : "#cbd5e1",
+                                        }}
+                                    >
+                                        ★
+                                    </button>
+                                );
+                            })}
+                        </div>
+                    </div>
+
                     {/* Tags */}
                     <div
                         style={{
-                            borderTop: "1px solid #e2e8f0",
+                            borderTop: "1px solid var(--border)",
                             paddingTop: "10px",
                         }}
                     >
-                        <strong style={{ fontSize: "12px", color: "#475569" }}>
+                        <strong style={{ fontSize: "12px", color: "var(--text-secondary)" }}>
                             Tags
                         </strong>
                         <div
@@ -1127,9 +1188,9 @@ function PhotoLightbox({
                                         gap: "4px",
                                         padding: "2px 7px",
                                         borderRadius: "999px",
-                                        background: "#eff6ff",
-                                        border: "1px solid #bfdbfe",
-                                        color: "#1d4ed8",
+                                        background: "var(--accent-soft)",
+                                        border: "1px solid var(--accent-border)",
+                                        color: "var(--link)",
                                         fontSize: "11.5px",
                                         fontWeight: 600,
                                     }}
@@ -1147,7 +1208,7 @@ function PhotoLightbox({
                                             style={{
                                                 border: "none",
                                                 background: "transparent",
-                                                color: "#1d4ed8",
+                                                color: "var(--link)",
                                                 cursor: "pointer",
                                                 padding: 0,
                                             }}
@@ -1190,11 +1251,11 @@ function PhotoLightbox({
                     {/* People */}
                     <div
                         style={{
-                            borderTop: "1px solid #e2e8f0",
+                            borderTop: "1px solid var(--border)",
                             paddingTop: "10px",
                         }}
                     >
-                        <strong style={{ fontSize: "12px", color: "#475569" }}>
+                        <strong style={{ fontSize: "12px", color: "var(--text-secondary)" }}>
                             People
                         </strong>
                         <div
@@ -1224,9 +1285,9 @@ function PhotoLightbox({
                                         gap: "4px",
                                         padding: "2px 7px",
                                         borderRadius: "999px",
-                                        background: "#f5f3ff",
-                                        border: "1px solid #ddd6fe",
-                                        color: "#6d28d9",
+                                        background: "var(--purple-bg)",
+                                        border: "1px solid var(--purple-border)",
+                                        color: "var(--purple-fg)",
                                         fontSize: "11.5px",
                                         fontWeight: 600,
                                     }}
@@ -1243,7 +1304,7 @@ function PhotoLightbox({
                                         style={{
                                             border: "none",
                                             background: "transparent",
-                                            color: "#6d28d9",
+                                            color: "var(--purple-fg)",
                                             cursor: "pointer",
                                             padding: 0,
                                         }}
@@ -1285,11 +1346,11 @@ function PhotoLightbox({
                     {/* Collections */}
                     <div
                         style={{
-                            borderTop: "1px solid #e2e8f0",
+                            borderTop: "1px solid var(--border)",
                             paddingTop: "10px",
                         }}
                     >
-                        <strong style={{ fontSize: "12px", color: "#475569" }}>
+                        <strong style={{ fontSize: "12px", color: "var(--text-secondary)" }}>
                             Collections
                         </strong>
                         <div
@@ -1319,9 +1380,9 @@ function PhotoLightbox({
                                         gap: "4px",
                                         padding: "2px 7px",
                                         borderRadius: "999px",
-                                        background: "#ecfdf5",
-                                        border: "1px solid #a7f3d0",
-                                        color: "#047857",
+                                        background: "var(--ok-bg)",
+                                        border: "1px solid var(--ok-border)",
+                                        color: "var(--ok-fg)",
                                         fontSize: "11.5px",
                                         fontWeight: 600,
                                     }}
@@ -1338,7 +1399,7 @@ function PhotoLightbox({
                                         style={{
                                             border: "none",
                                             background: "transparent",
-                                            color: "#047857",
+                                            color: "var(--ok-fg)",
                                             cursor: "pointer",
                                             padding: 0,
                                         }}

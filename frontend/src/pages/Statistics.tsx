@@ -30,28 +30,72 @@ function HorizontalBarList({
     items,
     color = "#2563eb",
     emptyText = "No data available yet.",
+    columns = 1,
+    totalDenominator,
+    onItemClick,
 }: {
-    items: Array<{ label: string; count: number; extra?: string }>;
+    items: Array<{
+        label: string;
+        count: number;
+        extra?: string;
+        tooltip?: string;
+        clickValue?: string;
+    }>;
     color?: string;
     emptyText?: string;
+    columns?: 1 | 2 | 3;
+    totalDenominator?: number;
+    onItemClick?: (clickValue: string) => void;
 }) {
     const nonZero = items.filter((i) => i.count > 0);
     if (nonZero.length === 0) {
         return <p style={{ color: "#94a3b8", fontSize: "13px", margin: 0 }}>{emptyText}</p>;
     }
     const maxVal = Math.max(1, ...nonZero.map((i) => i.count));
-    const totalVal = nonZero.reduce((acc, i) => acc + i.count, 0);
+    const totalVal =
+        totalDenominator && totalDenominator > 0
+            ? totalDenominator
+            : nonZero.reduce((acc, i) => acc + i.count, 0);
 
     return (
-        <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+        <div
+            style={
+                columns > 1
+                    ? {
+                          display: "grid",
+                          gridTemplateColumns: `repeat(auto-fill, minmax(${columns === 3 ? "250px" : "300px"}, 1fr))`,
+                          gap: "10px 18px",
+                      }
+                    : { display: "flex", flexDirection: "column", gap: "8px" }
+            }
+        >
             {nonZero.map((item) => {
                 const widthPct = Math.max(2, (item.count / maxVal) * 100);
                 const sharePct =
                     totalVal > 0
                         ? ((item.count / totalVal) * 100).toFixed(1)
                         : "0.0";
+                const clickable = Boolean(onItemClick && item.clickValue);
                 return (
-                    <div key={item.label} style={{ fontSize: "13px" }}>
+                    <div
+                        key={item.label}
+                        onClick={
+                            clickable
+                                ? () => onItemClick?.(item.clickValue!)
+                                : undefined
+                        }
+                        style={{
+                            fontSize: "13px",
+                            cursor: clickable ? "pointer" : "default",
+                        }}
+                        title={
+                            item.tooltip
+                                ? `${item.tooltip}${clickable ? " (click to search)" : ""}`
+                                : clickable
+                                  ? `${item.label} — click to filter in Search`
+                                  : item.label
+                        }
+                    >
                         <div
                             style={{
                                 display: "flex",
@@ -62,19 +106,18 @@ function HorizontalBarList({
                         >
                             <span
                                 style={{
-                                    color: "#0f172a",
+                                    color: clickable ? "var(--link)" : "var(--text-primary)",
                                     fontWeight: 600,
                                     overflow: "hidden",
                                     textOverflow: "ellipsis",
                                     whiteSpace: "nowrap",
                                 }}
-                                title={item.label}
                             >
                                 {item.label}
                             </span>
                             <span
                                 style={{
-                                    color: "#475569",
+                                    color: "var(--text-secondary)",
                                     whiteSpace: "nowrap",
                                     fontFamily:
                                         "ui-monospace, SFMono-Regular, Menlo, monospace",
@@ -89,7 +132,7 @@ function HorizontalBarList({
                             style={{
                                 height: "7px",
                                 borderRadius: "999px",
-                                background: "#f1f5f9",
+                                background: "var(--bg-muted)",
                                 overflow: "hidden",
                             }}
                         >
@@ -126,7 +169,7 @@ function StatTile({
                     fontWeight: 700,
                     textTransform: "uppercase",
                     letterSpacing: "0.05em",
-                    color: "#64748b",
+                    color: "var(--text-muted)",
                 }}
             >
                 {label}
@@ -135,13 +178,13 @@ function StatTile({
                 style={{
                     fontSize: "24px",
                     fontWeight: 700,
-                    color: "#0f172a",
+                    color: "var(--text-primary)",
                     marginTop: "6px",
                 }}
             >
                 {value}
             </div>
-            <div style={{ fontSize: "12px", color: "#64748b", marginTop: "4px" }}>
+            <div style={{ fontSize: "12px", color: "var(--text-muted)", marginTop: "4px" }}>
                 {sub}
             </div>
         </div>
@@ -151,6 +194,14 @@ function StatTile({
 function Statistics() {
     const [stats, setStats] = useState<ArchiveStatistics | null>(null);
     const [error, setError] = useState<string | null>(null);
+    const [showAllCameras, setShowAllCameras] = useState(false);
+    const [showAllLenses, setShowAllLenses] = useState(false);
+    const [cameraFilter, setCameraFilter] = useState("");
+
+    const jumpToSearch = (params: Record<string, string>) => {
+        const qs = new URLSearchParams(params).toString();
+        window.location.hash = `#/search?${qs}`;
+    };
 
     useEffect(() => {
         let active = true;
@@ -184,7 +235,7 @@ function Statistics() {
                 <p
                     style={{
                         marginTop: "8px",
-                        color: "#64748b",
+                        color: "var(--text-muted)",
                         fontSize: "14.5px",
                     }}
                 >
@@ -196,7 +247,7 @@ function Statistics() {
 
             {error && <ErrorBanner message={error} />}
             {!error && !stats && (
-                <p style={{ color: "#64748b" }}>Computing statistics…</p>
+                <p style={{ color: "var(--text-muted)" }}>Computing statistics…</p>
             )}
 
             {!error && stats && stats.archive.photos_total === 0 && (
@@ -337,7 +388,7 @@ function Statistics() {
                                                                     style={{
                                                                         fontSize:
                                                                             "10px",
-                                                                        color: "#64748b",
+                                                                        color: "var(--text-muted)",
                                                                         marginBottom:
                                                                             "2px",
                                                                     }}
@@ -373,7 +424,7 @@ function Statistics() {
                                                 gap: "6px",
                                                 textAlign: "center",
                                                 fontSize: "11px",
-                                                color: "#64748b",
+                                                color: "var(--text-muted)",
                                                 marginTop: "6px",
                                             }}
                                         >
@@ -419,14 +470,14 @@ function Statistics() {
                                     style={{
                                         marginTop: "16px",
                                         paddingTop: "12px",
-                                        borderTop: "1px solid #f1f5f9",
+                                        borderTop: "1px solid var(--border-subtle)",
                                     }}
                                 >
                                     <div
                                         style={{
                                             fontSize: "12px",
                                             fontWeight: 700,
-                                            color: "#64748b",
+                                            color: "var(--text-muted)",
                                             marginBottom: "8px",
                                             textTransform: "uppercase",
                                         }}
@@ -448,42 +499,164 @@ function Statistics() {
                     </div>
 
                     {/* Cameras & Lenses */}
-                    <div
-                        style={{
-                            display: "grid",
-                            gridTemplateColumns:
-                                "repeat(auto-fit, minmax(340px, 1fr))",
-                            gap: "16px",
-                        }}
-                    >
-                        <section style={cardStyle}>
-                            <h2 style={{ margin: "0 0 14px", fontSize: "16px" }}>
-                                Top Camera Models ({stats.cameras.length})
-                            </h2>
-                            <HorizontalBarList
-                                color="#2563eb"
-                                emptyText="No camera EXIF models extracted yet."
-                                items={stats.cameras.map((c) => ({
-                                    label: c.name,
-                                    count: c.count,
-                                }))}
-                            />
-                        </section>
+                    {(() => {
+                        const totalCamModels =
+                            stats.cameras_total_distinct ?? stats.cameras.length;
+                        const totalRawCamModels =
+                            stats.cameras_total_raw_distinct ?? totalCamModels;
+                        const allCams = stats.cameras_all ?? stats.cameras;
+                        const filteredCams = cameraFilter.trim()
+                            ? allCams.filter((c) =>
+                                  c.name
+                                      .toLowerCase()
+                                      .includes(cameraFilter.trim().toLowerCase()),
+                              )
+                            : showAllCameras
+                              ? allCams
+                              : stats.cameras;
+                        const totalCamPhotos = allCams.reduce(
+                            (acc, c) => acc + c.count,
+                            0,
+                        );
 
-                        <section style={cardStyle}>
-                            <h2 style={{ margin: "0 0 14px", fontSize: "16px" }}>
-                                Top Lenses ({stats.lenses.length})
-                            </h2>
-                            <HorizontalBarList
-                                color="#7c3aed"
-                                emptyText="No lens EXIF metadata extracted yet."
-                                items={stats.lenses.map((l) => ({
-                                    label: l.name,
-                                    count: l.count,
-                                }))}
-                            />
-                        </section>
-                    </div>
+                        const totalLenses =
+                            stats.lenses_total_distinct ?? stats.lenses.length;
+                        const allLenses = stats.lenses_all ?? stats.lenses;
+                        const shownLenses = showAllLenses
+                            ? allLenses
+                            : stats.lenses;
+                        const totalLensPhotos = allLenses.reduce(
+                            (acc, l) => acc + l.count,
+                            0,
+                        );
+
+                        return (
+                            <>
+                                <section style={cardStyle}>
+                                    <div
+                                        style={{
+                                            display: "flex",
+                                            justifyContent: "space-between",
+                                            alignItems: "center",
+                                            gap: "12px",
+                                            flexWrap: "wrap",
+                                            marginBottom: "14px",
+                                        }}
+                                    >
+                                        <div>
+                                            <h2 style={{ margin: 0, fontSize: "16px" }}>
+                                                {showAllCameras || cameraFilter.trim()
+                                                    ? `Camera Models (${filteredCams.length} of ${totalCamModels.toLocaleString()})`
+                                                    : `Top ${stats.cameras.length} of ${totalCamModels.toLocaleString()} Camera Models`}
+                                            </h2>
+                                            <div style={{ fontSize: "12px", color: "var(--text-muted)", marginTop: "2px" }}>
+                                                {totalRawCamModels > totalCamModels
+                                                    ? `${totalCamModels.toLocaleString()} normalized models (merged from ${totalRawCamModels.toLocaleString()} raw EXIF strings) · click any camera to search`
+                                                    : "Click any camera model to filter photos in Search"}
+                                            </div>
+                                        </div>
+                                        {totalCamModels > stats.cameras.length && (
+                                            <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
+                                                <input
+                                                    type="search"
+                                                    value={cameraFilter}
+                                                    onChange={(e) => setCameraFilter(e.target.value)}
+                                                    placeholder="Filter cameras…"
+                                                    style={{
+                                                        padding: "5px 10px",
+                                                        borderRadius: "6px",
+                                                        border: "1px solid var(--border-strong)",
+                                                        fontSize: "12.5px",
+                                                        width: "160px",
+                                                    }}
+                                                />
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setShowAllCameras((v) => !v)}
+                                                    style={{
+                                                        padding: "5px 11px",
+                                                        borderRadius: "6px",
+                                                        border: "1px solid var(--border-strong)",
+                                                        background: "var(--bg-surface)",
+                                                        color: "var(--link)",
+                                                        fontWeight: 600,
+                                                        fontSize: "12.5px",
+                                                        cursor: "pointer",
+                                                    }}
+                                                >
+                                                    {showAllCameras
+                                                        ? "Show Top 25"
+                                                        : `Show All (${totalCamModels.toLocaleString()})`}
+                                                </button>
+                                            </div>
+                                        )}
+                                    </div>
+                                    <HorizontalBarList
+                                        color="#2563eb"
+                                        columns={showAllCameras || filteredCams.length > 15 ? 3 : 2}
+                                        totalDenominator={totalCamPhotos}
+                                        emptyText="No camera EXIF models extracted yet."
+                                        onItemClick={(val) => jumpToSearch({ camera: val })}
+                                        items={filteredCams.map((c) => ({
+                                            label: c.name,
+                                            count: c.count,
+                                            tooltip: c.raw_names?.join(" / "),
+                                            clickValue: c.raw_names?.[0] ?? c.name,
+                                        }))}
+                                    />
+                                </section>
+
+                                <section style={cardStyle}>
+                                    <div
+                                        style={{
+                                            display: "flex",
+                                            justifyContent: "space-between",
+                                            alignItems: "center",
+                                            gap: "12px",
+                                            flexWrap: "wrap",
+                                            marginBottom: "14px",
+                                        }}
+                                    >
+                                        <h2 style={{ margin: 0, fontSize: "16px" }}>
+                                            {showAllLenses
+                                                ? `All Lenses (${shownLenses.length} of ${totalLenses.toLocaleString()})`
+                                                : `Top ${stats.lenses.length} of ${totalLenses.toLocaleString()} Lenses`}
+                                        </h2>
+                                        {totalLenses > stats.lenses.length && (
+                                            <button
+                                                type="button"
+                                                onClick={() => setShowAllLenses((v) => !v)}
+                                                style={{
+                                                    padding: "5px 11px",
+                                                    borderRadius: "6px",
+                                                    border: "1px solid var(--border-strong)",
+                                                    background: "var(--bg-surface)",
+                                                    color: "var(--purple-fg)",
+                                                    fontWeight: 600,
+                                                    fontSize: "12.5px",
+                                                    cursor: "pointer",
+                                                }}
+                                            >
+                                                {showAllLenses
+                                                    ? "Show Top 20"
+                                                    : `Show All (${totalLenses.toLocaleString()})`}
+                                            </button>
+                                        )}
+                                    </div>
+                                    <HorizontalBarList
+                                        color="#7c3aed"
+                                        columns={shownLenses.length > 12 ? 2 : 1}
+                                        totalDenominator={totalLensPhotos}
+                                        emptyText="No lens EXIF metadata extracted yet."
+                                        items={shownLenses.map((l) => ({
+                                            label: l.name,
+                                            count: l.count,
+                                        }))}
+                                    />
+                                </section>
+                            </>
+                        );
+                    })()}
 
                     {/* Formats & Exposure Insights */}
                     <div
@@ -496,14 +669,16 @@ function Statistics() {
                     >
                         <section style={cardStyle}>
                             <h2 style={{ margin: "0 0 14px", fontSize: "16px" }}>
-                                File Formats &amp; Storage
+                                File Formats &amp; Storage ({stats.formats.length})
                             </h2>
                             <HorizontalBarList
                                 color="#0284c7"
+                                onItemClick={(val) => jumpToSearch({ format: val })}
                                 items={stats.formats.map((f) => ({
                                     label: f.format,
                                     count: f.count,
                                     extra: formatBytes(f.total_bytes),
+                                    clickValue: f.format.toLowerCase(),
                                 }))}
                             />
                         </section>
@@ -532,7 +707,7 @@ function Statistics() {
                                 style={{
                                     marginTop: "14px",
                                     paddingTop: "12px",
-                                    borderTop: "1px solid #f1f5f9",
+                                    borderTop: "1px solid var(--border-subtle)",
                                 }}
                             >
                                 <HorizontalBarList

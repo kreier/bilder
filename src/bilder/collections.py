@@ -8,12 +8,14 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 from .catalog import VALID_PHOTO_STATUSES, initialize_catalog, utc_now
 from .metadata import set_manual_metadata
 from .raw_preview import RAW_PREVIEW_EXTENSIONS
+from .thumbnails import HEIF_EXTENSIONS, heif_supported
 
 PREVIEWABLE_EXTENSIONS: dict[str, str] = {
     ".jpg": "image/jpeg",
@@ -150,6 +152,10 @@ def _hydrate_photo_cards(
             and (
                 Path(str(f["filename"])).suffix.lower() in PREVIEWABLE_EXTENSIONS
                 or Path(str(f["filename"])).suffix.lower() in RAW_PREVIEW_EXTENSIONS
+                or (
+                    heif_supported()
+                    and Path(str(f["filename"])).suffix.lower() in HEIF_EXTENSIONS
+                )
             )
             for f in pfiles
         )
@@ -1475,6 +1481,7 @@ def resolve_photo_preview_target(
         raise CollectionNotFoundError(f"Photo #{photo_id} has no present files on disk.")
 
     # Pass 1: prefer directly browser-renderable formats (JPEG/PNG/WebP/GIF)
+    heif_fallback: tuple[Path, int | None] | None = None
     raw_fallback: tuple[Path, int | None] | None = None
     for row in rows:
         ext = Path(str(row["filename"])).suffix.lower()
@@ -1490,10 +1497,16 @@ def resolve_photo_preview_target(
         media_type = PREVIEWABLE_EXTENSIONS.get(ext)
         if media_type is not None:
             return candidate, media_type, fv_id
+        if heif_supported() and ext in HEIF_EXTENSIONS and heif_fallback is None:
+            heif_fallback = (candidate, fv_id)
         if ext in RAW_PREVIEW_EXTENSIONS and raw_fallback is None:
             raw_fallback = (candidate, fv_id)
 
-    # Pass 2: camera RAW with embedded JPEG preview
+    # Pass 2: HEIC/HEIF decoded via pillow-heif
+    if heif_fallback is not None:
+        return heif_fallback[0], "image/heif", heif_fallback[1]
+
+    # Pass 3: camera RAW with embedded JPEG preview
     if raw_fallback is not None:
         return raw_fallback[0], "image/x-raw-embedded", raw_fallback[1]
 
@@ -1510,3 +1523,218 @@ def resolve_photo_preview_file(
 
     candidate, media_type, _ = resolve_photo_preview_target(connection, photo_id)
     return candidate, media_type
+
+
+def get_overview_highlights(
+    connection: sqlite3.Connection,
+    *,
+    catalog_database_path: Path | None = None,
+    month_day: str | None = None,
+    limit: int = 12,
+) -> dict[str, Any]:
+    """Return welcoming Overview highlights: On This Day, Recent, Rediscover, and Archive Health."""
+
+    initialize_catalog(connection)
+    now = datetime.now(timezone.utc)
+    if month_day and len(month_day) == 5 and month_day[2] == "-":
+        target_md = month_day
+    else:
+        target_md = now.strftime("%m-%d")
+
+    select_cols = """
+        SELECT
+            p.id,
+            p.status,
+            p.created_at,
+            pm.captured_at,
+            pm.width,
+            pm.height,
+            pm.orientation,
+            pm.camera_make,
+            pm.camera_model,
+            pm.lens_model,
+            pm.focal_length_mm,
+            pm.aperture_fnumber,
+            pm.exposure_time,
+            pm.iso,
+            pm.gps_latitude,
+            pm.gps_longitude,
+            pm.title,
+            pm.description,
+            pm.rating,
+            pm.keywords_json,
+            COALESCE(pm.has_gps, 0) AS has_gps,
+            COALESCE(pm.has_conflicts, 0) AS has_conflicts
+        FROM photo p
+        LEFT JOIN photo_metadata pm ON pm.photo_id = p.id
+    """
+
+    # 1. On This Day (exact MM-DD first; if empty, widen to ±2 days)
+    otd_window = "exact"
+    otd_rows = connection.execute(
+        f"""
+        {select_cols}
+        WHERE p.status = 'active'
+          AND pm.captured_at IS NOT NULL
+          AND SUBSTR(pm.captured_at, 6, 5) = ?
+        ORDER BY pm.captured_at DESC
+        LIMIT ?
+        """,
+        (target_md, limit),
+    ).fetchall()
+
+    if not otd_rows:
+        otd_window = "nearby"
+        try:
+            ref_dt = datetime.strptime(f"2024-{target_md}", "%Y-%m-%d")
+            nearby = [
+                (ref_dt + timedelta(days=delta)).strftime("%m-%d")
+                for delta in (-2, -1, 1, 2)
+            ]
+            ph = ",".join("?" for _ in nearby)
+            otd_rows = connection.execute(
+                f"""
+                {select_cols}
+                WHERE p.status = 'active'
+                  AND pm.captured_at IS NOT NULL
+                  AND SUBSTR(pm.captured_at, 6, 5) IN ({ph})
+                ORDER BY pm.captured_at DESC
+                LIMIT ?
+                """,
+                [*nearby, limit],
+            ).fetchall()
+        except ValueError:
+            otd_rows = []
+
+    # 2. Recently Captured
+    recent_rows = connection.execute(
+        f"""
+        {select_cols}
+        WHERE p.status = 'active'
+          AND pm.captured_at IS NOT NULL
+        ORDER BY pm.captured_at DESC, p.id DESC
+        LIMIT ?
+        """,
+        (limit,),
+    ).fetchall()
+    if not recent_rows:
+        recent_rows = connection.execute(
+            f"""
+            {select_cols}
+            WHERE p.status = 'active'
+            ORDER BY p.id DESC
+            LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
+
+    # 3. Rediscover (random sample from active archive)
+    rediscover_rows = connection.execute(
+        f"""
+        {select_cols}
+        WHERE p.status = 'active'
+        ORDER BY RANDOM()
+        LIMIT ?
+        """,
+        (limit,),
+    ).fetchall()
+
+    # 4. Lightweight Archive Health summary (fast indexed counts)
+    active_photos = int(
+        connection.execute("SELECT COUNT(*) FROM photo WHERE status = 'active'").fetchone()[0]
+    )
+    missing_photos = int(
+        connection.execute("SELECT COUNT(*) FROM photo WHERE status = 'missing'").fetchone()[0]
+    )
+    present_files = int(
+        connection.execute("SELECT COUNT(*) FROM file WHERE state = 'present'").fetchone()[0]
+    )
+    gps_photos = int(
+        connection.execute(
+            """
+            SELECT COUNT(*) FROM photo_metadata pm
+            JOIN photo p ON p.id = pm.photo_id
+            WHERE p.status = 'active' AND pm.has_gps = 1
+            """
+        ).fetchone()[0]
+    )
+    conflict_photos = int(
+        connection.execute(
+            """
+            SELECT COUNT(*) FROM photo_metadata pm
+            JOIN photo p ON p.id = pm.photo_id
+            WHERE p.status = 'active' AND pm.has_conflicts = 1
+            """
+        ).fetchone()[0]
+    )
+    fingerprinted = int(
+        connection.execute(
+            """
+            SELECT COUNT(*) FROM photo_visual_signature s
+            JOIN photo p ON p.id = s.photo_id
+            WHERE p.status = 'active'
+            """
+        ).fetchone()[0]
+    )
+    pending_proposals = int(
+        connection.execute(
+            "SELECT COUNT(*) FROM analysis_proposal WHERE status = 'pending'"
+        ).fetchone()[0]
+    )
+    pending_preservation = int(
+        connection.execute(
+            "SELECT COUNT(*) FROM preservation_operation WHERE status IN ('recommended', 'approved')"
+        ).fetchone()[0]
+    )
+    collections_count = int(
+        connection.execute("SELECT COUNT(*) FROM collection").fetchone()[0]
+    )
+    tags_count = int(connection.execute("SELECT COUNT(*) FROM tag").fetchone()[0])
+    people_count = int(connection.execute("SELECT COUNT(*) FROM person").fetchone()[0])
+    bounds = connection.execute(
+        """
+        SELECT MIN(pm.captured_at) AS oldest, MAX(pm.captured_at) AS newest
+        FROM photo_metadata pm
+        JOIN photo p ON p.id = pm.photo_id
+        WHERE p.status = 'active' AND pm.captured_at IS NOT NULL AND pm.captured_at != ''
+        """
+    ).fetchone()
+    db_size_bytes = (
+        catalog_database_path.stat().st_size
+        if catalog_database_path is not None and catalog_database_path.is_file()
+        else 0
+    )
+
+    return {
+        "month_day": target_md,
+        "on_this_day_window": otd_window,
+        "on_this_day": _hydrate_photo_cards(connection, otd_rows),
+        "recent": _hydrate_photo_cards(connection, recent_rows),
+        "rediscover": _hydrate_photo_cards(connection, rediscover_rows),
+        "health": {
+            "active_photos": active_photos,
+            "missing_photos": missing_photos,
+            "present_files": present_files,
+            "gps_photos": gps_photos,
+            "gps_percent": (
+                round((gps_photos / active_photos) * 100.0, 1)
+                if active_photos > 0
+                else 0.0
+            ),
+            "conflict_photos": conflict_photos,
+            "fingerprinted_photos": fingerprinted,
+            "analysis_percent": (
+                round((fingerprinted / active_photos) * 100.0, 1)
+                if active_photos > 0
+                else 0.0
+            ),
+            "pending_proposals": pending_proposals,
+            "pending_preservation": pending_preservation,
+            "collections": collections_count,
+            "tags": tags_count,
+            "people": people_count,
+            "oldest_captured_at": bounds["oldest"] if bounds else None,
+            "newest_captured_at": bounds["newest"] if bounds else None,
+            "database_size_bytes": db_size_bytes,
+        },
+    }

@@ -7,9 +7,9 @@ Bilder is a self-hosted, preservation-first photo archive and management system 
 
 ## Status
 
-**All 6 planned roadmap phases implemented (`v0.7.0`) — active refinement & real-archive testing**
+**v1.0.0 ready — all 6 roadmap phases implemented, scaled & validated on 70k+ photo Raspberry Pi 4 archives**
 
-Bilder has completed the full 6-phase architecture outlined in [`docs/current_plan.md`](docs/current_plan.md):
+Bilder implements the full 6-phase architecture outlined in [`docs/current_plan.md`](docs/current_plan.md) plus real-archive scaling and usability refinements:
 
 - **Phase 1 — Foundation (`v0.1.0`):** Initial SQLite model, read-only scanner groundwork, FastAPI backend, and React web shell.
 - **Phase 2 — Deterministic Catalogue (`v0.2.0`–`v0.3.1`):**
@@ -20,6 +20,7 @@ Bilder has completed the full 6-phase architecture outlined in [`docs/current_pl
 - **Phase 4 — Preservation (`v0.5.0`):** Six-state NAS-first preservation classification (`preserved`, `new`, `missing`, `quarantined`, `restorable`, `deleted`), recommendation analyzer, strict approval-gated dry-run → SHA-256-verified execution, reversible quarantine inventory, duplicate keep-path swapping, and previously-deleted fingerprint memory ([ADR 0003](docs/decisions/0003-phase-4-preservation.md)).
 - **Phase 5 — Search, Timeline & Virtual Collections (`v0.6.0`):** Structured faceted search across all 8 dimensions (`date`, GPS `location`, `person`, `tag`/XMP keywords, `format`, `source`, `collection`, `state`), Year → Month chronological timeline, non-destructive virtual collections, tags, people, visual photo gallery/lightbox, and safe read-only preview streaming ([ADR 0004](docs/decisions/0004-phase-5-search-collections.md)).
 - **Phase 6 — Advanced Analysis & Proposals (`v0.7.0`):** Incremental 64-bit perceptual hashing (`pHash`, `dHash`, `aHash`, RGB histogram), visual similarity clustering, chronological burst & event clustering, on-demand "Find Visually Similar" discovery, and a non-authoritative reviewable proposals queue (`visual_duplicate`, `metadata_date_from_filename`, `metadata_conflict_resolution`, `collection_suggestion`, `person_tag_suggestion`) ([ADR 0005](docs/decisions/0005-phase-6-advanced-analysis.md)).
+- **Real-Archive Scale, Map, Statistics & v1.0 Polish (`v0.8.0`–`v1.0.0`):** Lazy sharded WebP thumbnail cache, embedded camera RAW previews, pure-Python HEIC/HEIF & Canon CR3 EXIF/GPS extraction (+ optional `pillow-heif` thumbnails/perceptual hashing and header-only metadata backfill without re-hashing), interactive zoomable GPS Map with offline Natural Earth vector mode, Archive Statistics with normalized camera counts, welcoming Overview with *On This Day* & *Rediscover* strips, Dark/Light mode, SQLite WAL concurrency, backup comparison, curation JSON import/export, and privacy-safe Diagnostics Export.
 
 Historical standalone folder-analysis scripts are preserved under [`archive/`](archive/).
 

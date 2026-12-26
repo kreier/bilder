@@ -13,6 +13,7 @@ from typing import Any
 from .analysis import AnalysisCancelledError, run_analysis
 from .catalog import connect_catalog, initialize_catalog
 from .database import connect
+from .metadata import MetadataBackfillCancelledError, backfill_catalog_metadata
 from .scanner_v2 import Phase2ScanCancelledError, scan_catalog
 from .sources import (
     EstimateCancelledError,
@@ -155,6 +156,26 @@ class BackgroundJobManager:
             "items_per_second": None,
             "eta_seconds": None,
             "current_photo": None,
+            "started_at": None,
+            "completed_at": None,
+            "error": None,
+            "result": None,
+        }
+
+        self._backfill_cancel = threading.Event()
+        self._backfill_state: dict[str, Any] = {
+            "status": "idle",
+            "scope": "missing_or_heif",
+            "phase": None,
+            "phase_detail": None,
+            "files_processed": 0,
+            "total_files": 0,
+            "progress_percent": None,
+            "items_per_second": None,
+            "eta_seconds": None,
+            "current_file": None,
+            "observations_added": 0,
+            "gps_gained": 0,
             "started_at": None,
             "completed_at": None,
             "error": None,
@@ -503,6 +524,9 @@ class BackgroundJobManager:
         recompute_signatures: bool = False,
         warm_thumbnails: bool = False,
         thumbnail_cache_dir: Path | None = None,
+        year: str | None = None,
+        path_prefix: str | None = None,
+        workers: int = 2,
     ) -> dict[str, Any]:
         with self._lock:
             if self._analysis_state["status"] == "running":
@@ -558,6 +582,9 @@ class BackgroundJobManager:
                     recompute_signatures=recompute_signatures,
                     warm_thumbnails=warm_thumbnails,
                     thumbnail_cache_dir=thumbnail_cache_dir,
+                    year=year,
+                    path_prefix=path_prefix,
+                    workers=workers,
                     progress_callback=on_progress,
                     cancel_event=cancel_event,
                 )
@@ -604,3 +631,122 @@ class BackgroundJobManager:
             if self._analysis_state["status"] == "running":
                 self._analysis_cancel.set()
             return dict(self._analysis_state)
+
+    # ------------------------------------------------------------------
+    # Header-only Metadata Backfill job (HEIC/HEIF/CR3/XMP without re-hash)
+    # ------------------------------------------------------------------
+    def get_backfill_status(self) -> dict[str, Any]:
+        with self._lock:
+            return dict(self._backfill_state)
+
+    def start_metadata_backfill(
+        self,
+        *,
+        scope: str = "missing_or_heif",
+    ) -> dict[str, Any]:
+        with self._lock:
+            if self._backfill_state["status"] == "running":
+                raise JobConflictError("A metadata backfill job is already running.")
+
+            self._backfill_cancel = threading.Event()
+            cancel_event = self._backfill_cancel
+            self._backfill_state = {
+                "status": "running",
+                "scope": scope,
+                "phase": "backfilling",
+                "phase_detail": "Scanning catalogue for header backfill candidates…",
+                "files_processed": 0,
+                "total_files": 0,
+                "progress_percent": None,
+                "items_per_second": None,
+                "eta_seconds": None,
+                "current_file": None,
+                "observations_added": 0,
+                "gps_gained": 0,
+                "started_at": _utc_now(),
+                "completed_at": None,
+                "error": None,
+                "result": None,
+            }
+            snapshot = dict(self._backfill_state)
+
+        rate_tracker = _RateTracker(window_seconds=20.0)
+
+        def on_progress(progress: dict[str, Any]) -> None:
+            done = int(progress.get("files_processed", 0))
+            tot = int(progress.get("total_files", 0))
+            pct, rate, eta = rate_tracker.update(
+                phase="backfilling", processed=done, total=tot
+            )
+            with self._lock:
+                self._backfill_state["phase_detail"] = progress.get("phase_detail")
+                self._backfill_state["files_processed"] = done
+                self._backfill_state["total_files"] = tot
+                self._backfill_state["progress_percent"] = pct
+                self._backfill_state["items_per_second"] = rate
+                self._backfill_state["eta_seconds"] = eta
+                self._backfill_state["current_file"] = progress.get("current_file")
+                self._backfill_state["observations_added"] = int(
+                    progress.get("observations_added", 0)
+                )
+                self._backfill_state["gps_gained"] = int(
+                    progress.get("gps_gained", 0)
+                )
+
+        def worker() -> None:
+            conn = connect_catalog(self.catalog_database_path)
+            try:
+                initialize_catalog(conn)
+                result = backfill_catalog_metadata(
+                    conn,
+                    scope=scope,
+                    progress_callback=on_progress,
+                    cancel_event=cancel_event,
+                )
+                with self._lock:
+                    self._backfill_state["status"] = "completed"
+                    self._backfill_state["phase"] = None
+                    self._backfill_state["phase_detail"] = None
+                    self._backfill_state["current_file"] = None
+                    self._backfill_state["files_processed"] = result["files_processed"]
+                    self._backfill_state["total_files"] = result["total_candidates"]
+                    self._backfill_state["observations_added"] = result["observations_added"]
+                    self._backfill_state["gps_gained"] = result["gps_gained"]
+                    self._backfill_state["progress_percent"] = 100.0
+                    self._backfill_state["eta_seconds"] = 0
+                    self._backfill_state["completed_at"] = _utc_now()
+                    self._backfill_state["result"] = result
+            except MetadataBackfillCancelledError as exc:
+                with self._lock:
+                    self._backfill_state["status"] = "cancelled"
+                    self._backfill_state["phase"] = None
+                    self._backfill_state["phase_detail"] = None
+                    self._backfill_state["current_file"] = None
+                    self._backfill_state["eta_seconds"] = None
+                    self._backfill_state["completed_at"] = _utc_now()
+                    self._backfill_state["error"] = str(exc)
+            except Exception as exc:
+                with self._lock:
+                    self._backfill_state["status"] = "failed"
+                    self._backfill_state["phase"] = None
+                    self._backfill_state["phase_detail"] = None
+                    self._backfill_state["current_file"] = None
+                    self._backfill_state["eta_seconds"] = None
+                    self._backfill_state["completed_at"] = _utc_now()
+                    self._backfill_state["error"] = str(exc)
+            finally:
+                conn.close()
+
+        thread = threading.Thread(
+            target=worker,
+            name="bilder-backfill-worker",
+            daemon=True,
+        )
+        thread.start()
+        return snapshot
+
+    def cancel_metadata_backfill(self) -> dict[str, Any]:
+        with self._lock:
+            if self._backfill_state["status"] == "running":
+                self._backfill_cancel.set()
+            return dict(self._backfill_state)

@@ -14,6 +14,7 @@ import re
 import sqlite3
 import threading
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -40,7 +41,7 @@ from .perceptual import (
     pillow_available,
 )
 from .raw_preview import RAW_PREVIEW_EXTENSIONS
-from .thumbnails import get_or_create_thumbnail
+from .thumbnails import HEIF_EXTENSIONS, get_or_create_thumbnail, heif_supported
 
 ANALYZER_VERSION = f"bilder-phase6/{__version__}"
 
@@ -167,6 +168,10 @@ def _hydrate_photo_briefs(
             and (
                 Path(str(f["filename"])).suffix.lower() in PREVIEWABLE_EXTENSIONS
                 or Path(str(f["filename"])).suffix.lower() in RAW_PREVIEW_EXTENSIONS
+                or (
+                    heif_supported()
+                    and Path(str(f["filename"])).suffix.lower() in HEIF_EXTENSIONS
+                )
             )
             for f in pfiles
         )
@@ -292,11 +297,25 @@ def _find_similar_pairs(
 
 def _select_analyzable_photo_files(
     connection: sqlite3.Connection,
+    *,
+    year: str | None = None,
+    path_prefix: str | None = None,
 ) -> list[dict[str, Any]]:
     """Return one best present analyzable File + latest FileVersion per active Photo."""
 
+    clauses = ["p.status = 'active'", "f.state = 'present'"]
+    params: list[Any] = []
+    if year and year.strip():
+        clauses.append("SUBSTR(pm.captured_at, 1, 4) = ?")
+        params.append(year.strip()[:4])
+    if path_prefix and path_prefix.strip():
+        cleaned = path_prefix.strip().strip("/")
+        if cleaned:
+            clauses.append("(f.rel_path = ? OR f.rel_path LIKE ?)")
+            params.extend([cleaned, f"{cleaned}/%"])
+
     rows = connection.execute(
-        """
+        f"""
         SELECT
             f.photo_id,
             f.id AS file_id,
@@ -308,16 +327,20 @@ def _select_analyzable_photo_files(
         JOIN photo p ON p.id = f.photo_id
         JOIN scan_root r ON r.id = f.scan_root_id
         LEFT JOIN scan_root_role rr ON rr.scan_root_id = r.id
-        JOIN file_version fv ON fv.id = (
-            SELECT MAX(fv2.id) FROM file_version fv2 WHERE fv2.file_id = f.id
-        )
-        WHERE p.status = 'active'
-          AND f.state = 'present'
+        LEFT JOIN photo_metadata pm ON pm.photo_id = p.id
+        JOIN (
+            SELECT file_id, MAX(id) AS max_id
+            FROM file_version
+            GROUP BY file_id
+        ) lv ON lv.file_id = f.id
+        JOIN file_version fv ON fv.id = lv.max_id
+        WHERE {' AND '.join(clauses)}
         ORDER BY
             f.photo_id ASC,
             CASE WHEN COALESCE(rr.role, 'canonical') = 'canonical' THEN 0 ELSE 1 END,
             f.id ASC
-        """
+        """,
+        params,
     ).fetchall()
 
     selected: dict[int, dict[str, Any]] = {}
@@ -327,6 +350,8 @@ def _select_analyzable_photo_files(
             continue
         ext = Path(str(row["filename"])).suffix.lower()
         if ext not in ANALYZABLE_IMAGE_EXTENSIONS:
+            continue
+        if ext in HEIF_EXTENSIONS and not heif_supported():
             continue
         root_resolved = Path(str(row["root_path"])).resolve()
         candidate = (root_resolved / str(row["rel_path"])).resolve()
@@ -352,6 +377,9 @@ def run_analysis(
     recompute_signatures: bool = False,
     warm_thumbnails: bool = False,
     thumbnail_cache_dir: Path | None = None,
+    year: str | None = None,
+    path_prefix: str | None = None,
+    workers: int = 2,
     progress_callback: Callable[[dict[str, Any]], None] | None = None,
     cancel_event: threading.Event | None = None,
 ) -> dict[str, Any]:
@@ -360,6 +388,7 @@ def run_analysis(
     if not (0 <= max_hamming <= 32):
         raise AnalysisValidationError("max_hamming must be between 0 and 32.")
 
+    effective_workers = max(1, min(4, int(workers)))
     initialize_catalog(connection)
 
     def emit(
@@ -383,7 +412,11 @@ def run_analysis(
     # ------------------------------------------------------------------
     # Stage A: Incremental Perceptual Fingerprinting (pHash / dHash / aHash)
     # ------------------------------------------------------------------
-    candidates = _select_analyzable_photo_files(connection)
+    candidates = _select_analyzable_photo_files(
+        connection,
+        year=year,
+        path_prefix=path_prefix,
+    )
     existing_sigs: dict[int, int] = {
         int(r["photo_id"]): int(r["file_version_id"])
         for r in connection.execute(
@@ -397,25 +430,29 @@ def run_analysis(
     fingerprint_failed = 0
     thumbnails_warmed = 0
 
+    scope_label = ""
+    if year:
+        scope_label = f" [year {year}]"
+    elif path_prefix:
+        scope_label = f" [{path_prefix}]"
+
     emit(
         "fingerprinting",
-        f"Computing perceptual hashes (0 / {total_candidates:,})…",
+        f"Computing perceptual hashes{scope_label} (0 / {total_candidates:,})…",
         0,
         total_candidates,
     )
 
     now = utc_now()
     active_thumb_dir = thumbnail_cache_dir if warm_thumbnails else None
-    for idx, item in enumerate(candidates, start=1):
-        if cancel_event is not None and cancel_event.is_set():
-            raise AnalysisCancelledError("Analysis cancelled during fingerprinting.")
 
+    def _process_one(item: dict[str, Any]) -> tuple[dict[str, Any], str, Any, bool]:
         pid = item["photo_id"]
         fv_id = item["file_version_id"]
         if not recompute_signatures and existing_sigs.get(pid) == fv_id:
-            fingerprinted_skipped += 1
+            warmed = False
             if active_thumb_dir is not None:
-                if (
+                warmed = (
                     get_or_create_thumbnail(
                         item["full_path"],
                         cache_dir=active_thumb_dir,
@@ -423,70 +460,93 @@ def run_analysis(
                         size="thumb",
                     )
                     is not None
-                ):
-                    thumbnails_warmed += 1
-        else:
-            sig = compute_visual_signature(
-                item["full_path"],
-                thumbnail_cache_dir=active_thumb_dir,
-                file_version_id=fv_id if active_thumb_dir is not None else None,
-            )
-            if sig is None:
-                fingerprint_failed += 1
-            else:
-                if active_thumb_dir is not None:
-                    thumbnails_warmed += 1
-                connection.execute(
-                    """
-                    INSERT INTO photo_visual_signature (
-                        photo_id,
-                        file_id,
-                        file_version_id,
-                        phash_64,
-                        dhash_64,
-                        ahash_64,
-                        color_hist_json,
-                        decoder,
-                        analyzer_version,
-                        computed_at
-                    )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(photo_id) DO UPDATE SET
-                        file_id = excluded.file_id,
-                        file_version_id = excluded.file_version_id,
-                        phash_64 = excluded.phash_64,
-                        dhash_64 = excluded.dhash_64,
-                        ahash_64 = excluded.ahash_64,
-                        color_hist_json = excluded.color_hist_json,
-                        decoder = excluded.decoder,
-                        analyzer_version = excluded.analyzer_version,
-                        computed_at = excluded.computed_at
-                    """,
-                    (
-                        pid,
-                        item["file_id"],
-                        fv_id,
-                        sig.phash_64,
-                        sig.dhash_64,
-                        sig.ahash_64,
-                        json.dumps(sig.color_hist),
-                        sig.decoder,
-                        ANALYZER_VERSION,
-                        now,
-                    ),
                 )
-                fingerprinted_new += 1
+            return item, "skipped", None, warmed
 
-        if idx == 1 or idx == total_candidates or idx % 50 == 0:
-            connection.commit()
-        if idx == 1 or idx == total_candidates or idx % 10 == 0:
-            emit(
-                "fingerprinting",
-                f"Computing perceptual hashes ({idx:,} / {total_candidates:,})…",
-                idx,
-                total_candidates,
-                current=item["rel_path"],
-            )
+        sig = compute_visual_signature(
+            item["full_path"],
+            thumbnail_cache_dir=active_thumb_dir,
+            file_version_id=fv_id if active_thumb_dir is not None else None,
+        )
+        if sig is None:
+            return item, "failed", None, False
+        return item, "computed", sig, active_thumb_dir is not None
+
+    processed_idx = 0
+    chunk_size = 32 if effective_workers > 1 else 1
+
+    with ThreadPoolExecutor(max_workers=effective_workers) as pool:
+        for chunk_start in range(0, total_candidates, chunk_size):
+            if cancel_event is not None and cancel_event.is_set():
+                connection.commit()
+                raise AnalysisCancelledError("Analysis cancelled during fingerprinting.")
+
+            chunk = candidates[chunk_start : chunk_start + chunk_size]
+            if effective_workers > 1 and len(chunk) > 1:
+                results = list(pool.map(_process_one, chunk))
+            else:
+                results = [_process_one(it) for it in chunk]
+
+            for item, outcome, sig, warmed in results:
+                processed_idx += 1
+                if warmed:
+                    thumbnails_warmed += 1
+                if outcome == "skipped":
+                    fingerprinted_skipped += 1
+                elif outcome == "failed":
+                    fingerprint_failed += 1
+                else:
+                    connection.execute(
+                        """
+                        INSERT INTO photo_visual_signature (
+                            photo_id,
+                            file_id,
+                            file_version_id,
+                            phash_64,
+                            dhash_64,
+                            ahash_64,
+                            color_hist_json,
+                            decoder,
+                            analyzer_version,
+                            computed_at
+                        )
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(photo_id) DO UPDATE SET
+                            file_id = excluded.file_id,
+                            file_version_id = excluded.file_version_id,
+                            phash_64 = excluded.phash_64,
+                            dhash_64 = excluded.dhash_64,
+                            ahash_64 = excluded.ahash_64,
+                            color_hist_json = excluded.color_hist_json,
+                            decoder = excluded.decoder,
+                            analyzer_version = excluded.analyzer_version,
+                            computed_at = excluded.computed_at
+                        """,
+                        (
+                            item["photo_id"],
+                            item["file_id"],
+                            item["file_version_id"],
+                            sig.phash_64,
+                            sig.dhash_64,
+                            sig.ahash_64,
+                            json.dumps(sig.color_hist),
+                            sig.decoder,
+                            ANALYZER_VERSION,
+                            now,
+                        ),
+                    )
+                    fingerprinted_new += 1
+
+                if processed_idx == 1 or processed_idx == total_candidates or processed_idx % 50 == 0:
+                    connection.commit()
+                if processed_idx == 1 or processed_idx == total_candidates or processed_idx % 10 == 0:
+                    emit(
+                        "fingerprinting",
+                        f"Computing perceptual hashes{scope_label} ({processed_idx:,} / {total_candidates:,})…",
+                        processed_idx,
+                        total_candidates,
+                        current=item["rel_path"],
+                    )
 
     connection.commit()
 

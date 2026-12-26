@@ -125,7 +125,7 @@ function FileVersionList({
                         alignItems: "center",
                         gap: "6px",
                         fontSize: "13.5px",
-                        color: "#334155",
+                        color: "var(--text-secondary)",
                         cursor: "pointer",
                     }}
                 >
@@ -138,7 +138,7 @@ function FileVersionList({
                 </label>
 
                 {data && (
-                    <span style={{ fontSize: "13px", color: "#64748b" }}>
+                    <span style={{ fontSize: "13px", color: "var(--text-muted)" }}>
                         {data.total.toLocaleString()} version(s)
                     </span>
                 )}
@@ -146,7 +146,7 @@ function FileVersionList({
 
             {error && <ErrorBanner message={error} />}
             {!error && !data && (
-                <p style={{ color: "#64748b" }}>Loading file versions…</p>
+                <p style={{ color: "var(--text-muted)" }}>Loading file versions…</p>
             )}
             {!error && data && data.file_versions.length === 0 && (
                 <EmptyState message="No FileVersions match the current filter." />
@@ -233,7 +233,7 @@ function FileVersionList({
                                             style={{
                                                 ...monoStyle,
                                                 fontSize: "12px",
-                                                color: "#475569",
+                                                color: "var(--text-secondary)",
                                                 overflowWrap: "anywhere",
                                             }}
                                         >
@@ -269,7 +269,7 @@ function FileVersionList({
                                         style={{
                                             ...tdStyle,
                                             fontSize: "12.5px",
-                                            color: "#64748b",
+                                            color: "var(--text-muted)",
                                             whiteSpace: "nowrap",
                                         }}
                                     >
@@ -333,7 +333,7 @@ function FileVersionDetail({
     }
 
     if (!data) {
-        return <p style={{ color: "#64748b" }}>Loading FileVersion #{versionId}…</p>;
+        return <p style={{ color: "var(--text-muted)" }}>Loading FileVersion #{versionId}…</p>;
     }
 
     const {
@@ -376,18 +376,18 @@ function FileVersionDetail({
                         fontSize: "13.5px",
                     }}
                 >
-                    <dt style={{ color: "#64748b" }}>SHA-256</dt>
+                    <dt style={{ color: "var(--text-muted)" }}>SHA-256</dt>
                     <dd style={{ margin: 0 }}>
                         <HashChip sha256={file_version.sha256} full />
                     </dd>
 
-                    <dt style={{ color: "#64748b" }}>Size</dt>
+                    <dt style={{ color: "var(--text-muted)" }}>Size</dt>
                     <dd style={{ margin: 0 }}>
                         {formatBytes(file_version.size_bytes)} (
                         {file_version.size_bytes.toLocaleString()} bytes)
                     </dd>
 
-                    <dt style={{ color: "#64748b" }}>Tracked File</dt>
+                    <dt style={{ color: "var(--text-muted)" }}>Tracked File</dt>
                     <dd
                         style={{
                             margin: 0,
@@ -408,7 +408,7 @@ function FileVersionDetail({
                         <StatusBadge value={file_version.file_state} />
                     </dd>
 
-                    <dt style={{ color: "#64748b" }}>Logical Photo</dt>
+                    <dt style={{ color: "var(--text-muted)" }}>Logical Photo</dt>
                     <dd
                         style={{
                             margin: 0,
@@ -426,7 +426,7 @@ function FileVersionDetail({
                         <StatusBadge value={file_version.photo_status} />
                     </dd>
 
-                    <dt style={{ color: "#64748b" }}>Scan Root</dt>
+                    <dt style={{ color: "var(--text-muted)" }}>Scan Root</dt>
                     <dd style={{ margin: 0 }}>
                         <EntityLink
                             label={
@@ -440,12 +440,12 @@ function FileVersionDetail({
                         />
                     </dd>
 
-                    <dt style={{ color: "#64748b" }}>Filesystem mtime</dt>
+                    <dt style={{ color: "var(--text-muted)" }}>Filesystem mtime</dt>
                     <dd style={{ margin: 0 }}>
                         {formatTimestamp(file_version.filesystem_mtime)}
                     </dd>
 
-                    <dt style={{ color: "#64748b" }}>Observed At</dt>
+                    <dt style={{ color: "var(--text-muted)" }}>Observed At</dt>
                     <dd style={{ margin: 0 }}>
                         {formatTimestamp(file_version.observed_at)}
                     </dd>
@@ -542,7 +542,7 @@ function FileVersionDetail({
                                         style={{
                                             ...tdStyle,
                                             fontSize: "12.5px",
-                                            color: "#64748b",
+                                            color: "var(--text-muted)",
                                         }}
                                     >
                                         {formatTimestamp(item.observed_at)}
@@ -585,7 +585,7 @@ function FileVersionDetail({
                                 />
                                 <HashChip sha256={vh.sha256} />
                                 <span>{formatBytes(vh.size_bytes)}</span>
-                                <span style={{ color: "#64748b" }}>
+                                <span style={{ color: "var(--text-muted)" }}>
                                     {formatTimestamp(vh.observed_at)}
                                 </span>
                             </div>
@@ -637,7 +637,7 @@ function FileVersionDetail({
                                                 ...tdStyle,
                                                 ...monoStyle,
                                                 fontSize: "11.5px",
-                                                color: "#64748b",
+                                                color: "var(--text-muted)",
                                                 overflowWrap: "anywhere",
                                             }}
                                         >

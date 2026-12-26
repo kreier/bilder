@@ -26,6 +26,22 @@ except ImportError:  # pragma: no cover
     _HAS_PILLOW = False
     _HAS_WEBP = False
 
+try:
+    import pillow_heif  # type: ignore[import-untyped]
+
+    pillow_heif.register_heif_opener()
+    _HAS_HEIF = True
+except ImportError:
+    _HAS_HEIF = False
+
+HEIF_EXTENSIONS = frozenset({".heic", ".heif"})
+
+
+def heif_supported() -> bool:
+    """Return True when Pillow can decode HEIC/HEIF files via pillow-heif."""
+
+    return _HAS_PILLOW and _HAS_HEIF
+
 THUMBNAIL_PRESETS: dict[str, tuple[int, int]] = {
     # preset_name: (max_dimension_px, quality)
     "thumb": (400, 80),
@@ -79,7 +95,7 @@ def save_pil_thumbnail(
                 save_kwargs["optimize"] = True
                 save_kwargs["progressive"] = True
             elif pil_fmt == "WEBP":
-                save_kwargs["method"] = 4
+                save_kwargs["method"] = 2
             work.save(tmp_path, format=pil_fmt, **save_kwargs)
             os.replace(tmp_path, target)
         except Exception:

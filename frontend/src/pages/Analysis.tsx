@@ -52,7 +52,7 @@ function PhotoThumb({
                     width: size,
                     height: size,
                     borderRadius: "8px",
-                    background: "#f1f5f9",
+                    background: "var(--bg-muted)",
                     display: "flex",
                     alignItems: "center",
                     justifyContent: "center",
@@ -89,7 +89,7 @@ function PhotoThumb({
                     borderRadius: "8px",
                     overflow: "hidden",
                     background: "#0f172a",
-                    border: "1px solid #cbd5e1",
+                    border: "1px solid var(--border-strong)",
                     display: "flex",
                     alignItems: "center",
                     justifyContent: "center",
@@ -141,7 +141,7 @@ function PhotoThumb({
                 style={{
                     fontSize: "12px",
                     lineHeight: 1.35,
-                    color: "#0f172a",
+                    color: "var(--text-primary)",
                     fontWeight: 600,
                     fontFamily:
                         "ui-monospace, SFMono-Regular, Menlo, monospace",
@@ -152,7 +152,7 @@ function PhotoThumb({
                 {relPath}
             </div>
             {(dims || dateStr) && (
-                <div style={{ fontSize: "11.5px", color: "#64748b" }}>
+                <div style={{ fontSize: "11.5px", color: "var(--text-muted)" }}>
                     {[dims, dateStr].filter(Boolean).join(" · ")}
                 </div>
             )}
@@ -161,8 +161,8 @@ function PhotoThumb({
                     type="button"
                     onClick={() => onInspectSimilar(photo.id)}
                     style={{
-                        border: "1px solid #cbd5e1",
-                        background: "#ffffff",
+                        border: "1px solid var(--border-strong)",
+                        background: "var(--bg-surface)",
                         color: "#2563eb",
                         borderRadius: "5px",
                         padding: "3px 8px",
@@ -199,6 +199,9 @@ function Analysis() {
     const [clusterTypeFilter, setClusterTypeFilter] = useState("");
     const [thumbSize, setThumbSize] = useState<number>(180);
     const [maxHamming, setMaxHamming] = useState(10);
+    const [scopeYear, setScopeYear] = useState("");
+    const [scopeFolder, setScopeFolder] = useState("");
+    const [workers, setWorkers] = useState(2);
     const [recompute, setRecompute] = useState(false);
     const [warmThumbnails, setWarmThumbnails] = useState(true);
 
@@ -306,6 +309,9 @@ function Analysis() {
                 max_hamming: maxHamming,
                 recompute_signatures: recompute,
                 warm_thumbnails: warmThumbnails,
+                year: scopeYear || undefined,
+                path_prefix: scopeFolder || undefined,
+                workers,
             });
             setJob(started);
         } catch (err: unknown) {
@@ -481,7 +487,7 @@ function Analysis() {
                     <p
                         style={{
                             margin: "6px 0 0",
-                            color: "#475569",
+                            color: "var(--text-secondary)",
                             fontSize: "14px",
                         }}
                     >
@@ -509,7 +515,7 @@ function Analysis() {
                                 alignItems: "center",
                                 gap: "6px",
                                 fontSize: "13px",
-                                color: "#334155",
+                                color: "var(--text-secondary)",
                             }}
                         >
                             <span>Max Hamming</span>
@@ -522,8 +528,8 @@ function Analysis() {
                                 style={{
                                     padding: "6px 8px",
                                     borderRadius: "6px",
-                                    border: "1px solid #cbd5e1",
-                                    background: "#ffffff",
+                                    border: "1px solid var(--border-strong)",
+                                    background: "var(--bg-surface)",
                                 }}
                             >
                                 <option value={6}>6 (strict)</option>
@@ -538,7 +544,91 @@ function Analysis() {
                                 alignItems: "center",
                                 gap: "6px",
                                 fontSize: "13px",
-                                color: "#334155",
+                                color: "var(--text-secondary)",
+                            }}
+                        >
+                            <span>Year</span>
+                            <input
+                                type="text"
+                                placeholder="All"
+                                value={scopeYear}
+                                onChange={(e) => setScopeYear(e.target.value)}
+                                disabled={isRunning}
+                                style={{
+                                    width: "66px",
+                                    padding: "6px 8px",
+                                    borderRadius: "6px",
+                                    border: "1px solid var(--border-strong)",
+                                    background: "var(--bg-surface)",
+                                }}
+                                title="Optional 4-digit year to test a smaller subset first (e.g. 2024)"
+                            />
+                        </label>
+
+                        <label
+                            style={{
+                                display: "inline-flex",
+                                alignItems: "center",
+                                gap: "6px",
+                                fontSize: "13px",
+                                color: "var(--text-secondary)",
+                            }}
+                        >
+                            <span>Folder</span>
+                            <input
+                                type="text"
+                                placeholder="All folders"
+                                value={scopeFolder}
+                                onChange={(e) => setScopeFolder(e.target.value)}
+                                disabled={isRunning}
+                                style={{
+                                    width: "120px",
+                                    padding: "6px 8px",
+                                    borderRadius: "6px",
+                                    border: "1px solid var(--border-strong)",
+                                    background: "var(--bg-surface)",
+                                }}
+                                title="Optional relative folder prefix to analyze incrementally"
+                            />
+                        </label>
+
+                        <label
+                            style={{
+                                display: "inline-flex",
+                                alignItems: "center",
+                                gap: "6px",
+                                fontSize: "13px",
+                                color: "var(--text-secondary)",
+                            }}
+                        >
+                            <span>Workers</span>
+                            <select
+                                value={workers}
+                                onChange={(e) =>
+                                    setWorkers(Number(e.target.value))
+                                }
+                                disabled={isRunning}
+                                style={{
+                                    padding: "6px 8px",
+                                    borderRadius: "6px",
+                                    border: "1px solid var(--border-strong)",
+                                    background: "var(--bg-surface)",
+                                }}
+                            >
+                                <option value={1}>1 (gentle)</option>
+                                <option value={2}>2 (Pi 4 balanced)</option>
+                                <option value={3}>3 (faster)</option>
+                                <option value={4}>4 (max)</option>
+                            </select>
+                        </label>
+
+                        <label
+                            style={{
+                                display: "inline-flex",
+                                alignItems: "center",
+                                gap: "6px",
+                                fontSize: "13px",
+                                color: "var(--text-secondary)",
                             }}
                         >
                             <input
@@ -558,7 +648,7 @@ function Analysis() {
                                 alignItems: "center",
                                 gap: "6px",
                                 fontSize: "13px",
-                                color: "#334155",
+                                color: "var(--text-secondary)",
                             }}
                         >
                             <input
@@ -596,9 +686,9 @@ function Analysis() {
                     style={{
                         padding: "14px 18px",
                         borderRadius: "10px",
-                        background: "#f8fafc",
-                        border: "1px solid #cbd5e1",
-                        color: "#334155",
+                        background: "var(--bg-subtle)",
+                        border: "1px solid var(--border-strong)",
+                        color: "var(--text-secondary)",
                         fontSize: "14px",
                         marginBottom: "20px",
                     }}
@@ -613,9 +703,9 @@ function Analysis() {
                     style={{
                         padding: "12px 16px",
                         borderRadius: "10px",
-                        background: "#fefce8",
-                        border: "1px solid #fde047",
-                        color: "#854d0e",
+                        background: "var(--warn-bg)",
+                        border: "1px solid var(--warn-border)",
+                        color: "var(--warn-fg)",
                         fontSize: "13px",
                         marginBottom: "18px",
                     }}
@@ -642,9 +732,9 @@ function Analysis() {
                                   : "1px solid #aecbfa",
                         background:
                             job.status === "completed"
-                                ? "#e6f4ea"
+                                ? "var(--ok-bg)"
                                 : job.status === "failed"
-                                  ? "#fce8e6"
+                                  ? "var(--err-bg)"
                                   : "#e8f0fe",
                         display: "flex",
                         justifyContent: "space-between",
@@ -664,7 +754,7 @@ function Analysis() {
                                     ? "Analysis cancelled"
                                     : "Analysis failed"}
                         </strong>
-                        <div style={{ marginTop: "4px", color: "#334155" }}>
+                        <div style={{ marginTop: "4px", color: "var(--text-secondary)" }}>
                             {job.status === "running" && (
                                 <>
                                     {job.photos_processed.toLocaleString()} /{" "}
@@ -757,7 +847,7 @@ function Analysis() {
                                         style={{
                                             fontSize: "12px",
                                             fontWeight: 700,
-                                            color: "#1e3a8a",
+                                            color: "var(--link)",
                                             fontFamily:
                                                 "ui-monospace, SFMono-Regular, Menlo, monospace",
                                             minWidth: "46px",
@@ -777,9 +867,9 @@ function Analysis() {
                             style={{
                                 padding: "6px 12px",
                                 borderRadius: "6px",
-                                border: "1px solid #cbd5e1",
-                                background: "#ffffff",
-                                color: "#0f172a",
+                                border: "1px solid var(--border-strong)",
+                                background: "var(--bg-surface)",
+                                color: "var(--text-primary)",
                                 fontWeight: 600,
                                 cursor: "pointer",
                             }}
@@ -795,9 +885,9 @@ function Analysis() {
                     style={{
                         padding: "12px 16px",
                         borderRadius: "8px",
-                        background: "#fef2f2",
-                        border: "1px solid #fecaca",
-                        color: "#991b1b",
+                        background: "var(--err-bg)",
+                        border: "1px solid var(--err-border)",
+                        color: "var(--err-fg)",
                         fontSize: "13px",
                         marginBottom: "16px",
                     }}
@@ -811,9 +901,9 @@ function Analysis() {
                     style={{
                         padding: "12px 16px",
                         borderRadius: "8px",
-                        background: "#ecfdf5",
-                        border: "1px solid #a7f3d0",
-                        color: "#065f46",
+                        background: "var(--ok-bg)",
+                        border: "1px solid var(--ok-border)",
+                        color: "var(--ok-fg)",
                         fontSize: "13px",
                         marginBottom: "16px",
                     }}
@@ -875,7 +965,7 @@ function Analysis() {
                 style={{
                     display: "flex",
                     gap: "8px",
-                    borderBottom: "1px solid #e2e8f0",
+                    borderBottom: "1px solid var(--border)",
                     marginBottom: "18px",
                 }}
             >
@@ -984,9 +1074,9 @@ function Analysis() {
                         <span
                             style={{
                                 fontSize: "12.5px",
-                                color: "#475569",
-                                background: "#f8fafc",
-                                border: "1px solid #e2e8f0",
+                                color: "var(--text-secondary)",
+                                background: "var(--bg-subtle)",
+                                border: "1px solid var(--border)",
                                 borderRadius: "8px",
                                 padding: "6px 10px",
                                 flex: "1 1 260px",
@@ -1012,8 +1102,8 @@ function Analysis() {
                                 marginBottom: "14px",
                                 padding: "10px 14px",
                                 borderRadius: "10px",
-                                background: "#f8fafc",
-                                border: "1px solid #e2e8f0",
+                                background: "var(--bg-subtle)",
+                                border: "1px solid var(--border)",
                                 fontSize: "12.5px",
                             }}
                         >
@@ -1112,7 +1202,7 @@ function Analysis() {
                                             style={{
                                                 ...smallActionBtnStyle,
                                                 borderColor: "#86efac",
-                                                background: "#f0fdf4",
+                                                background: "var(--ok-bg)",
                                                 color: "#15803d",
                                             }}
                                         >
@@ -1150,7 +1240,7 @@ function Analysis() {
                                             gap: "8px",
                                             alignItems: "center",
                                             flexWrap: "wrap",
-                                            color: "#475569",
+                                            color: "var(--text-secondary)",
                                         }}
                                     >
                                         <span>
@@ -1218,7 +1308,7 @@ function Analysis() {
                                                             width: "56px",
                                                             padding: "3px 6px",
                                                             borderRadius: "6px",
-                                                            border: "1px solid #cbd5e1",
+                                                            border: "1px solid var(--border-strong)",
                                                             fontSize: "12px",
                                                         }}
                                                     />
@@ -1281,7 +1371,7 @@ function Analysis() {
                                     <div
                                         key={prop.id}
                                         style={{
-                                            background: "#ffffff",
+                                            background: "var(--bg-surface)",
                                             border: activeCheckedSet.has(
                                                 prop.id,
                                             )
@@ -1368,7 +1458,7 @@ function Analysis() {
                                                     <span
                                                         style={{
                                                             fontSize: "12px",
-                                                            color: "#64748b",
+                                                            color: "var(--text-muted)",
                                                             fontWeight: 600,
                                                         }}
                                                     >
@@ -1402,7 +1492,7 @@ function Analysis() {
                                                     style={{
                                                         fontWeight: 700,
                                                         fontSize: "15px",
-                                                        color: "#0f172a",
+                                                        color: "var(--text-primary)",
                                                     }}
                                                 >
                                                     {prop.title}
@@ -1413,7 +1503,7 @@ function Analysis() {
                                                         style={{
                                                             marginTop: "6px",
                                                             fontSize: "12.5px",
-                                                            color: "#475569",
+                                                            color: "var(--text-secondary)",
                                                             fontFamily:
                                                                 "ui-monospace, SFMono-Regular, Menlo, monospace",
                                                         }}
@@ -1437,7 +1527,7 @@ function Analysis() {
                                                         style={{
                                                             margin: "6px 0 0",
                                                             fontSize: "13px",
-                                                            color: "#475569",
+                                                            color: "var(--text-secondary)",
                                                             lineHeight: 1.5,
                                                         }}
                                                     >
@@ -1465,7 +1555,7 @@ function Analysis() {
                                                                     fontSize:
                                                                         "12px",
                                                                     fontWeight: 600,
-                                                                    color: "#334155",
+                                                                    color: "var(--text-secondary)",
                                                                 }}
                                                             >
                                                                 Choose value:
@@ -1565,9 +1655,9 @@ function Analysis() {
                                                     style={{
                                                         padding: "8px 14px",
                                                         borderRadius: "8px",
-                                                        border: "1px solid #cbd5e1",
-                                                        background: "#ffffff",
-                                                        color: "#475569",
+                                                        border: "1px solid var(--border-strong)",
+                                                        background: "var(--bg-surface)",
+                                                        color: "var(--text-secondary)",
                                                         fontWeight: 600,
                                                         fontSize: "13px",
                                                         cursor: "pointer",
@@ -1637,7 +1727,7 @@ function Analysis() {
                                     gap: "8px",
                                     alignItems: "center",
                                     fontSize: "12.5px",
-                                    color: "#475569",
+                                    color: "var(--text-secondary)",
                                 }}
                             >
                                 <span>
@@ -1696,8 +1786,8 @@ function Analysis() {
                                 <div
                                     key={cl.id}
                                     style={{
-                                        background: "#ffffff",
-                                        border: "1px solid #e2e8f0",
+                                        background: "var(--bg-surface)",
+                                        border: "1px solid var(--border)",
                                         borderRadius: "12px",
                                         padding: "16px 18px",
                                     }}
@@ -1723,7 +1813,7 @@ function Analysis() {
                                             <span
                                                 style={{
                                                     fontSize: "13px",
-                                                    color: "#64748b",
+                                                    color: "var(--text-muted)",
                                                 }}
                                             >
                                                 — {cl.summary}
@@ -1809,7 +1899,7 @@ function Analysis() {
                             style={{
                                 padding: "8px 12px",
                                 borderRadius: "8px",
-                                border: "1px solid #cbd5e1",
+                                border: "1px solid var(--border-strong)",
                                 width: "180px",
                                 fontSize: "13px",
                             }}
@@ -1846,8 +1936,8 @@ function Analysis() {
                     {similarResult && (
                         <div
                             style={{
-                                background: "#ffffff",
-                                border: "1px solid #e2e8f0",
+                                background: "var(--bg-surface)",
+                                border: "1px solid var(--border)",
                                 borderRadius: "12px",
                                 padding: "18px",
                             }}
@@ -1859,7 +1949,7 @@ function Analysis() {
                                     alignItems: "center",
                                     marginBottom: "18px",
                                     paddingBottom: "14px",
-                                    borderBottom: "1px solid #f1f5f9",
+                                    borderBottom: "1px solid var(--border-subtle)",
                                 }}
                             >
                                 <PhotoThumb
@@ -1879,7 +1969,7 @@ function Analysis() {
                                     <div
                                         style={{
                                             fontSize: "12px",
-                                            color: "#64748b",
+                                            color: "var(--text-muted)",
                                             fontFamily:
                                                 "ui-monospace, SFMono-Regular, Menlo, monospace",
                                             marginTop: "6px",
@@ -1891,7 +1981,7 @@ function Analysis() {
                                     <div
                                         style={{
                                             fontSize: "13px",
-                                            color: "#475569",
+                                            color: "var(--text-secondary)",
                                             marginTop: "6px",
                                         }}
                                     >
@@ -1906,7 +1996,7 @@ function Analysis() {
                             </div>
 
                             {similarResult.matches.length === 0 ? (
-                                <p style={{ color: "#64748b", margin: 0 }}>
+                                <p style={{ color: "var(--text-muted)", margin: 0 }}>
                                     No visually similar photos found within
                                     Hamming distance {similarDistance}.
                                 </p>
@@ -1922,10 +2012,10 @@ function Analysis() {
                                         <div
                                             key={m.photo_id}
                                             style={{
-                                                border: "1px solid #e2e8f0",
+                                                border: "1px solid var(--border)",
                                                 borderRadius: "10px",
                                                 padding: "10px",
-                                                background: "#f8fafc",
+                                                background: "var(--bg-subtle)",
                                                 display: "flex",
                                                 flexDirection: "column",
                                                 gap: "4px",
@@ -1951,7 +2041,7 @@ function Analysis() {
                                             <div
                                                 style={{
                                                     fontSize: "11px",
-                                                    color: "#64748b",
+                                                    color: "var(--text-muted)",
                                                 }}
                                             >
                                                 pHash d={m.phash_distance} ·
@@ -1981,8 +2071,8 @@ function KpiCard({
     return (
         <div
             style={{
-                background: "#ffffff",
-                border: "1px solid #e2e8f0",
+                background: "var(--bg-surface)",
+                border: "1px solid var(--border)",
                 borderRadius: "12px",
                 padding: "16px 18px",
             }}
@@ -1991,7 +2081,7 @@ function KpiCard({
                 style={{
                     fontSize: "12px",
                     fontWeight: 600,
-                    color: "#64748b",
+                    color: "var(--text-muted)",
                     textTransform: "uppercase",
                     letterSpacing: "0.04em",
                 }}
@@ -2002,7 +2092,7 @@ function KpiCard({
                 style={{
                     fontSize: "24px",
                     fontWeight: 700,
-                    color: "#0f172a",
+                    color: "var(--text-primary)",
                     marginTop: "6px",
                 }}
             >
@@ -2011,7 +2101,7 @@ function KpiCard({
             <div
                 style={{
                     fontSize: "12px",
-                    color: "#64748b",
+                    color: "var(--text-muted)",
                     marginTop: "4px",
                 }}
             >
@@ -2024,18 +2114,18 @@ function KpiCard({
 const selectStyle = {
     padding: "8px 12px",
     borderRadius: "8px",
-    border: "1px solid #cbd5e1",
-    background: "#ffffff",
+    border: "1px solid var(--border-strong)",
+    background: "var(--bg-surface)",
     fontSize: "13px",
-    color: "#0f172a",
+    color: "var(--text-primary)",
 };
 
 const smallActionBtnStyle = {
     padding: "5px 10px",
     borderRadius: "6px",
-    border: "1px solid #cbd5e1",
-    background: "#ffffff",
-    color: "#0f172a",
+    border: "1px solid var(--border-strong)",
+    background: "var(--bg-surface)",
+    color: "var(--text-primary)",
     fontSize: "12px",
     fontWeight: 600,
     cursor: "pointer",
@@ -2045,19 +2135,19 @@ const badgeStyle = {
     display: "inline-block",
     padding: "3px 8px",
     borderRadius: "999px",
-    background: "#eff6ff",
-    color: "#1d4ed8",
+    background: "var(--accent-soft)",
+    color: "var(--link)",
     fontSize: "11px",
     fontWeight: 700,
 };
 
 const emptyCardStyle = {
-    background: "#ffffff",
+    background: "var(--bg-surface)",
     border: "1px dashed #cbd5e1",
     borderRadius: "12px",
     padding: "32px 20px",
     textAlign: "center" as const,
-    color: "#64748b",
+    color: "var(--text-muted)",
     fontSize: "14px",
 };
 

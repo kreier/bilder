@@ -8,11 +8,15 @@ work without native image libraries.
 
 from __future__ import annotations
 
+import io
 import math
 import struct
 import zlib
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
+
+from .raw_preview import RAW_PREVIEW_EXTENSIONS, extract_embedded_jpeg
 
 try:
     from PIL import Image, ImageOps
@@ -23,8 +27,30 @@ except ImportError:  # pragma: no cover - exercised when Pillow is absent
     ImageOps = None  # type: ignore[assignment]
     _HAS_PILLOW = False
 
-ANALYZABLE_IMAGE_EXTENSIONS: frozenset[str] = frozenset(
-    {".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".tif", ".tiff"}
+try:
+    import pillow_heif  # type: ignore[import-untyped]
+
+    pillow_heif.register_heif_opener()
+    _HAS_HEIF = True
+except ImportError:
+    _HAS_HEIF = False
+
+ANALYZABLE_IMAGE_EXTENSIONS: frozenset[str] = (
+    frozenset(
+        {
+            ".jpg",
+            ".jpeg",
+            ".png",
+            ".webp",
+            ".gif",
+            ".bmp",
+            ".tif",
+            ".tiff",
+            ".heic",
+            ".heif",
+        }
+    )
+    | RAW_PREVIEW_EXTENSIONS
 )
 
 # Precomputed 1D DCT-II basis for top-8 frequencies over N=32 samples
@@ -250,8 +276,18 @@ def _compute_with_pillow(
 ) -> VisualSignature | None:
     if Image is None or ImageOps is None:
         return None
+    ext = path.suffix.lower()
+    if ext in {".heic", ".heif"} and not _HAS_HEIF:
+        return None
     try:
-        with Image.open(path) as img:
+        source_obj: Any = path
+        if ext in RAW_PREVIEW_EXTENSIONS:
+            jpeg_bytes = extract_embedded_jpeg(path)
+            if not jpeg_bytes:
+                return None
+            source_obj = io.BytesIO(jpeg_bytes)
+
+        with Image.open(source_obj) as img:
             # Fast libjpeg subsampled decode for large camera JPEGs
             if img.format == "JPEG":
                 try:

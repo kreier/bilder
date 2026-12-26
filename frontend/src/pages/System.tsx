@@ -1,17 +1,24 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
+    cancelMetadataBackfill,
     checkForUpdates,
     clearThumbnailCache,
     compareCatalogBackup,
     FORCE_WASM,
     getCurationExportUrl,
     getDatabaseBackupUrl,
+    getDiagnosticsExportJsonUrl,
+    getDiagnosticsExportMarkdown,
+    getMetadataBackfillStatus,
     getSystemInfo,
     getUpdateStatus,
     importCurationSnapshot,
+    optimizeCatalogDatabase,
     requestContainerUpdate,
+    startMetadataBackfill,
     type BackupCompareResult,
+    type MetadataBackfillStatus,
     type SystemInfo,
     type UpdateStatus,
 } from "../api/client";
@@ -58,15 +65,35 @@ function System() {
         useState<BackupCompareResult | null>(null);
     const compareFileRef = useRef<HTMLInputElement | null>(null);
 
+    const [backfillJob, setBackfillJob] =
+        useState<MetadataBackfillStatus | null>(null);
+    const [backfillScope, setBackfillScope] = useState<
+        "missing_or_heif" | "heif_only" | "all"
+    >("missing_or_heif");
+    const [backfillError, setBackfillError] = useState<string | null>(null);
+
+    const [diagMarkdown, setDiagMarkdown] = useState<string | null>(null);
+    const [diagBusy, setDiagBusy] = useState(false);
+    const [diagCopied, setDiagCopied] = useState(false);
+    const [diagError, setDiagError] = useState<string | null>(null);
+
+    const [optimizingDb, setOptimizingDb] = useState(false);
+    const [optimizeMsg, setOptimizeMsg] = useState<string | null>(null);
+
     useEffect(() => {
         let active = true;
-        Promise.all([getSystemInfo(), getUpdateStatus(false)])
-            .then(([sysInfo, updStatus]) => {
+        Promise.all([
+            getSystemInfo(),
+            getUpdateStatus(false),
+            FORCE_WASM ? Promise.resolve(null) : getMetadataBackfillStatus(),
+        ])
+            .then(([sysInfo, updStatus, bfStatus]) => {
                 if (!active) {
                     return;
                 }
                 setInfo(sysInfo);
                 setUpdate(updStatus);
+                if (bfStatus) setBackfillJob(bfStatus);
             })
             .catch((err: unknown) => {
                 if (!active) {
@@ -82,6 +109,18 @@ function System() {
             active = false;
         };
     }, []);
+
+    useEffect(() => {
+        if (backfillJob?.status !== "running") {
+            return;
+        }
+        const timer = window.setInterval(() => {
+            getMetadataBackfillStatus()
+                .then(setBackfillJob)
+                .catch(() => {});
+        }, 800);
+        return () => window.clearInterval(timer);
+    }, [backfillJob?.status]);
 
     // Poll while a host-triggered container update is in progress
     const triggerState = update?.trigger.state;
@@ -160,7 +199,7 @@ function System() {
                 <h1 style={{ margin: 0, fontSize: "32px", lineHeight: 1.2 }}>
                     System
                 </h1>
-                <p style={{ marginTop: "8px", color: "#5f6368" }}>
+                <p style={{ marginTop: "8px", color: "var(--text-muted)" }}>
                     Sanitized runtime configuration and release update status
                     (credentials are never exposed).
                 </p>
@@ -171,8 +210,8 @@ function System() {
                     style={{
                         padding: "14px 16px",
                         borderRadius: "8px",
-                        background: "#fce8e6",
-                        color: "#a50e0e",
+                        background: "var(--err-bg)",
+                        color: "var(--err-fg)",
                         marginBottom: "20px",
                     }}
                 >
@@ -192,8 +231,8 @@ function System() {
                 >
                     <section
                         style={{
-                            background: "#ffffff",
-                            border: "1px solid #dfe1e5",
+                            background: "var(--bg-surface)",
+                            border: "1px solid var(--border)",
                             borderRadius: "10px",
                             padding: "24px",
                         }}
@@ -260,9 +299,9 @@ function System() {
                                     style={{
                                         padding: "8px 14px",
                                         borderRadius: "7px",
-                                        border: "1px solid #cbd5e1",
-                                        background: "#ffffff",
-                                        color: "#0f172a",
+                                        border: "1px solid var(--border-strong)",
+                                        background: "var(--bg-surface)",
+                                        color: "var(--text-primary)",
                                         fontWeight: 600,
                                         fontSize: "13.5px",
                                         cursor: checking ? "wait" : "pointer",
@@ -315,9 +354,9 @@ function System() {
                                 style={{
                                     padding: "10px 12px",
                                     borderRadius: "7px",
-                                    background: "#fef2f2",
-                                    border: "1px solid #fecaca",
-                                    color: "#991b1b",
+                                    background: "var(--err-bg)",
+                                    border: "1px solid var(--err-border)",
+                                    color: "var(--err-fg)",
                                     fontSize: "13px",
                                     marginBottom: "14px",
                                 }}
@@ -337,7 +376,7 @@ function System() {
                                         fontSize: "14px",
                                     }}
                                 >
-                                    <dt style={{ color: "#5f6368" }}>
+                                    <dt style={{ color: "var(--text-muted)" }}>
                                         Installed Version
                                     </dt>
                                     <dd
@@ -350,7 +389,7 @@ function System() {
                                         v{update.current_version}
                                     </dd>
 
-                                    <dt style={{ color: "#5f6368" }}>
+                                    <dt style={{ color: "var(--text-muted)" }}>
                                         Latest Release
                                     </dt>
                                     <dd style={{ margin: 0 }}>
@@ -360,7 +399,7 @@ function System() {
                                                 target="_blank"
                                                 rel="noreferrer"
                                                 style={{
-                                                    color: "#1d4ed8",
+                                                    color: "var(--link)",
                                                     fontWeight: 600,
                                                     textDecoration: "none",
                                                 }}
@@ -368,13 +407,13 @@ function System() {
                                                 v{update.latest_version} ↗
                                             </a>
                                         ) : (
-                                            <span style={{ color: "#64748b" }}>
+                                            <span style={{ color: "var(--text-muted)" }}>
                                                 {update.error ?? "Not checked"}
                                             </span>
                                         )}
                                     </dd>
 
-                                    <dt style={{ color: "#5f6368" }}>
+                                    <dt style={{ color: "var(--text-muted)" }}>
                                         Runtime Mode
                                     </dt>
                                     <dd style={{ margin: 0 }}>
@@ -383,7 +422,7 @@ function System() {
                                             : "Local host process"}
                                     </dd>
 
-                                    <dt style={{ color: "#5f6368" }}>
+                                    <dt style={{ color: "var(--text-muted)" }}>
                                         Host Update Trigger
                                     </dt>
                                     <dd style={{ margin: 0 }}>
@@ -395,7 +434,7 @@ function System() {
                                                     : ""}
                                             </span>
                                         ) : (
-                                            <span style={{ color: "#64748b" }}>
+                                            <span style={{ color: "var(--text-muted)" }}>
                                                 Manual (run host script via SSH, or
                                                 set{" "}
                                                 <code>
@@ -417,8 +456,8 @@ function System() {
                                         marginTop: "16px",
                                         padding: "12px 14px",
                                         borderRadius: "8px",
-                                        background: "#f8fafc",
-                                        border: "1px solid #e2e8f0",
+                                        background: "var(--bg-subtle)",
+                                        border: "1px solid var(--border)",
                                         display: "flex",
                                         justifyContent: "space-between",
                                         alignItems: "center",
@@ -431,7 +470,7 @@ function System() {
                                             fontFamily:
                                                 "ui-monospace, SFMono-Regular, Menlo, monospace",
                                             fontSize: "12.5px",
-                                            color: "#0f172a",
+                                            color: "var(--text-primary)",
                                             overflowWrap: "anywhere",
                                         }}
                                     >
@@ -447,9 +486,9 @@ function System() {
                                         style={{
                                             padding: "5px 10px",
                                             borderRadius: "6px",
-                                            border: "1px solid #cbd5e1",
-                                            background: "#ffffff",
-                                            color: "#334155",
+                                            border: "1px solid var(--border-strong)",
+                                            background: "var(--bg-surface)",
+                                            color: "var(--text-secondary)",
                                             fontSize: "12px",
                                             fontWeight: 600,
                                             cursor: "pointer",
@@ -464,8 +503,8 @@ function System() {
 
                     <section
                         style={{
-                            background: "#ffffff",
-                            border: "1px solid #dfe1e5",
+                            background: "var(--bg-surface)",
+                            border: "1px solid var(--border)",
                             borderRadius: "10px",
                             padding: "24px",
                         }}
@@ -482,13 +521,13 @@ function System() {
                                 fontSize: "14px",
                             }}
                         >
-                            <dt style={{ color: "#5f6368" }}>Application</dt>
+                            <dt style={{ color: "var(--text-muted)" }}>Application</dt>
                             <dd style={{ margin: 0 }}>{info.application}</dd>
 
-                            <dt style={{ color: "#5f6368" }}>Version</dt>
+                            <dt style={{ color: "var(--text-muted)" }}>Version</dt>
                             <dd style={{ margin: 0 }}>{info.version}</dd>
 
-                            <dt style={{ color: "#5f6368" }}>
+                            <dt style={{ color: "var(--text-muted)" }}>
                                 Catalogue DB
                             </dt>
                             <dd
@@ -505,7 +544,7 @@ function System() {
                                         <span
                                             style={{
                                                 marginLeft: "10px",
-                                                color: "#475569",
+                                                color: "var(--text-secondary)",
                                                 fontSize: "13px",
                                             }}
                                         >
@@ -521,7 +560,7 @@ function System() {
                                     )}
                             </dd>
 
-                            <dt style={{ color: "#5f6368" }}>Base Path</dt>
+                            <dt style={{ color: "var(--text-muted)" }}>Base Path</dt>
                             <dd
                                 style={{
                                     margin: 0,
@@ -532,12 +571,12 @@ function System() {
                                 {info.base_path}
                             </dd>
 
-                            <dt style={{ color: "#5f6368" }}>Source Type</dt>
+                            <dt style={{ color: "var(--text-muted)" }}>Source Type</dt>
                             <dd style={{ margin: 0 }}>
                                 {info.source.source_type}
                             </dd>
 
-                            <dt style={{ color: "#5f6368" }}>Source Target</dt>
+                            <dt style={{ color: "var(--text-muted)" }}>Source Target</dt>
                             <dd
                                 style={{
                                     margin: 0,
@@ -549,7 +588,7 @@ function System() {
                                 {info.source.target || "—"}
                             </dd>
 
-                            <dt style={{ color: "#5f6368" }}>
+                            <dt style={{ color: "var(--text-muted)" }}>
                                 Source Access Mode
                             </dt>
                             <dd style={{ margin: 0 }}>
@@ -560,7 +599,7 @@ function System() {
 
                             {info.thumbnail_cache && (
                                 <>
-                                    <dt style={{ color: "#5f6368" }}>
+                                    <dt style={{ color: "var(--text-muted)" }}>
                                         Thumbnail Cache
                                     </dt>
                                     <dd
@@ -619,9 +658,9 @@ function System() {
                                                     style={{
                                                         padding: "4px 10px",
                                                         borderRadius: "6px",
-                                                        border: "1px solid #cbd5e1",
-                                                        background: "#ffffff",
-                                                        color: "#334155",
+                                                        border: "1px solid var(--border-strong)",
+                                                        background: "var(--bg-surface)",
+                                                        color: "var(--text-secondary)",
                                                         fontSize: "12px",
                                                         fontWeight: 600,
                                                         cursor: "pointer",
@@ -636,7 +675,7 @@ function System() {
                                             <span
                                                 style={{
                                                     fontSize: "12px",
-                                                    color: "#047857",
+                                                    color: "var(--ok-fg)",
                                                     fontWeight: 600,
                                                 }}
                                             >
@@ -652,8 +691,8 @@ function System() {
                     {!FORCE_WASM && (
                         <section
                             style={{
-                                background: "#ffffff",
-                                border: "1px solid #dfe1e5",
+                                background: "var(--bg-surface)",
+                                border: "1px solid var(--border)",
                                 borderRadius: "10px",
                                 padding: "24px",
                             }}
@@ -664,7 +703,7 @@ function System() {
                             <p
                                 style={{
                                     marginTop: 0,
-                                    color: "#475569",
+                                    color: "var(--text-secondary)",
                                     fontSize: "13.5px",
                                     lineHeight: 1.5,
                                 }}
@@ -706,9 +745,9 @@ function System() {
                                         display: "inline-block",
                                         padding: "9px 16px",
                                         borderRadius: "8px",
-                                        border: "1px solid #cbd5e1",
-                                        background: "#ffffff",
-                                        color: "#0f172a",
+                                        border: "1px solid var(--border-strong)",
+                                        background: "var(--bg-surface)",
+                                        color: "var(--text-primary)",
                                         textDecoration: "none",
                                         fontWeight: 600,
                                         fontSize: "13.5px",
@@ -762,9 +801,9 @@ function System() {
                                     style={{
                                         padding: "9px 16px",
                                         borderRadius: "8px",
-                                        border: "1px solid #cbd5e1",
-                                        background: "#f8fafc",
-                                        color: "#0f172a",
+                                        border: "1px solid var(--border-strong)",
+                                        background: "var(--bg-subtle)",
+                                        color: "var(--text-primary)",
                                         fontWeight: 600,
                                         fontSize: "13.5px",
                                         cursor: importingCuration
@@ -813,9 +852,9 @@ function System() {
                                     style={{
                                         padding: "9px 16px",
                                         borderRadius: "8px",
-                                        border: "1px solid #93c5fd",
-                                        background: "#eff6ff",
-                                        color: "#1d4ed8",
+                                        border: "1px solid var(--accent-border)",
+                                        background: "var(--accent-soft)",
+                                        color: "var(--link)",
                                         fontWeight: 600,
                                         fontSize: "13.5px",
                                         cursor: comparingBackup
@@ -833,7 +872,7 @@ function System() {
                                     style={{
                                         margin: "12px 0 0",
                                         fontSize: "13px",
-                                        color: "#047857",
+                                        color: "var(--ok-fg)",
                                         fontWeight: 600,
                                     }}
                                 >
@@ -845,7 +884,7 @@ function System() {
                                     style={{
                                         margin: "12px 0 0",
                                         fontSize: "13px",
-                                        color: "#b91c1c",
+                                        color: "var(--err-fg)",
                                         fontWeight: 600,
                                     }}
                                 >
@@ -857,7 +896,7 @@ function System() {
                                     style={{
                                         margin: "12px 0 0",
                                         fontSize: "13px",
-                                        color: "#b91c1c",
+                                        color: "var(--err-fg)",
                                         fontWeight: 600,
                                     }}
                                 >
@@ -870,6 +909,448 @@ function System() {
                                     report={compareReport}
                                     onClose={() => setCompareReport(null)}
                                 />
+                            )}
+                        </section>
+                    )}
+
+                    {!FORCE_WASM && (
+                        <section
+                            style={{
+                                background: "var(--bg-surface)",
+                                border: "1px solid var(--border)",
+                                borderRadius: "10px",
+                                padding: "24px",
+                            }}
+                        >
+                            <h2 style={{ margin: "0 0 8px", fontSize: "18px" }}>
+                                Metadata Header Backfill (HEIC / HEIF / CR3 / XMP)
+                            </h2>
+                            <p
+                                style={{
+                                    margin: "0 0 14px",
+                                    color: "var(--text-muted)",
+                                    fontSize: "13.5px",
+                                    lineHeight: 1.5,
+                                }}
+                            >
+                                Re-extract EXIF, GPS coordinates, camera/lens, and
+                                XMP sidecar headers for already-cataloged files{" "}
+                                <strong>without re-hashing your photo archive</strong>.
+                                Ideal after upgrading to v1.0.0 to pull GPS &amp; EXIF
+                                out of iPhone / Galaxy HEIC/HEIF and Canon CR3 files.
+                            </p>
+
+                            <div
+                                style={{
+                                    display: "flex",
+                                    gap: "10px",
+                                    flexWrap: "wrap",
+                                    alignItems: "center",
+                                }}
+                            >
+                                <select
+                                    aria-label="Metadata backfill scope"
+                                    value={backfillScope}
+                                    disabled={backfillJob?.status === "running"}
+                                    onChange={(e) =>
+                                        setBackfillScope(
+                                            e.target.value as
+                                                | "missing_or_heif"
+                                                | "heif_only"
+                                                | "all",
+                                        )
+                                    }
+                                    style={{
+                                        padding: "8px 10px",
+                                        borderRadius: "8px",
+                                        border: "1px solid var(--border-strong)",
+                                        background: "var(--bg-surface)",
+                                        fontSize: "13.5px",
+                                    }}
+                                >
+                                    <option value="missing_or_heif">
+                                        HEIC / CR3 &amp; missing EXIF/GPS (Recommended)
+                                    </option>
+                                    <option value="heif_only">
+                                        HEIC / HEIF / CR3 files only
+                                    </option>
+                                    <option value="all">
+                                        All present files (full header pass)
+                                    </option>
+                                </select>
+
+                                {backfillJob?.status === "running" ? (
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            cancelMetadataBackfill()
+                                                .then(setBackfillJob)
+                                                .catch(() => {});
+                                        }}
+                                        style={{
+                                            padding: "9px 16px",
+                                            borderRadius: "8px",
+                                            border: "1px solid var(--err-border)",
+                                            background: "var(--err-bg)",
+                                            color: "var(--err-fg)",
+                                            fontWeight: 600,
+                                            fontSize: "13.5px",
+                                            cursor: "pointer",
+                                        }}
+                                    >
+                                        Cancel Backfill
+                                    </button>
+                                ) : (
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            setBackfillError(null);
+                                            startMetadataBackfill(backfillScope)
+                                                .then(setBackfillJob)
+                                                .catch((err: unknown) =>
+                                                    setBackfillError(
+                                                        err instanceof Error
+                                                            ? err.message
+                                                            : "Could not start metadata backfill.",
+                                                    ),
+                                                );
+                                        }}
+                                        style={{
+                                            padding: "9px 16px",
+                                            borderRadius: "8px",
+                                            border: "none",
+                                            background: "#0f766e",
+                                            color: "#ffffff",
+                                            fontWeight: 600,
+                                            fontSize: "13.5px",
+                                            cursor: "pointer",
+                                        }}
+                                    >
+                                        Run Metadata Backfill
+                                    </button>
+                                )}
+                            </div>
+
+                            {backfillError && (
+                                <p
+                                    style={{
+                                        margin: "10px 0 0",
+                                        color: "var(--err-fg)",
+                                        fontSize: "13px",
+                                    }}
+                                >
+                                    {backfillError}
+                                </p>
+                            )}
+
+                            {backfillJob && backfillJob.status !== "idle" && (
+                                <div
+                                    style={{
+                                        marginTop: "14px",
+                                        padding: "12px 14px",
+                                        borderRadius: "8px",
+                                        background:
+                                            backfillJob.status === "completed"
+                                                ? "var(--ok-bg)"
+                                                : backfillJob.status === "failed"
+                                                  ? "var(--err-bg)"
+                                                  : "var(--bg-subtle)",
+                                        border:
+                                            backfillJob.status === "completed"
+                                                ? "1px solid var(--ok-border)"
+                                                : backfillJob.status === "failed"
+                                                  ? "1px solid var(--err-border)"
+                                                  : "1px solid var(--border)",
+                                        color:
+                                            backfillJob.status === "completed"
+                                                ? "var(--ok-fg)"
+                                                : backfillJob.status === "failed"
+                                                  ? "var(--err-fg)"
+                                                  : "var(--text-primary)",
+                                        fontSize: "13px",
+                                    }}
+                                >
+                                    <div
+                                        style={{
+                                            display: "flex",
+                                            justifyContent: "space-between",
+                                            gap: "10px",
+                                            flexWrap: "wrap",
+                                        }}
+                                    >
+                                        <strong>
+                                            {backfillJob.status === "running"
+                                                ? backfillJob.phase_detail ||
+                                                  "Extracting headers…"
+                                                : backfillJob.status === "completed"
+                                                  ? `Backfill complete: ${backfillJob.files_processed.toLocaleString()} files checked · +${backfillJob.observations_added.toLocaleString()} observations · +${backfillJob.gps_gained.toLocaleString()} newly geotagged photo(s)`
+                                                  : `Backfill ${backfillJob.status}${backfillJob.error ? `: ${backfillJob.error}` : ""}`}
+                                        </strong>
+                                        {backfillJob.status === "running" && (
+                                            <span
+                                                style={{
+                                                    fontFamily:
+                                                        "ui-monospace, SFMono-Regular, Menlo, monospace",
+                                                    fontSize: "12px",
+                                                    color: "var(--text-secondary)",
+                                                }}
+                                            >
+                                                {backfillJob.progress_percent ?? 0}%
+                                                {backfillJob.items_per_second
+                                                    ? ` · ${backfillJob.items_per_second} files/s`
+                                                    : ""}
+                                                {typeof backfillJob.eta_seconds ===
+                                                "number"
+                                                    ? ` · ETA ${backfillJob.eta_seconds}s`
+                                                    : ""}
+                                            </span>
+                                        )}
+                                    </div>
+                                    {backfillJob.status === "running" && (
+                                        <div
+                                            style={{
+                                                marginTop: "8px",
+                                                height: "6px",
+                                                borderRadius: "999px",
+                                                background: "var(--bg-muted)",
+                                                overflow: "hidden",
+                                            }}
+                                        >
+                                            <div
+                                                style={{
+                                                    width: `${backfillJob.progress_percent ?? 4}%`,
+                                                    height: "100%",
+                                                    background: "#14b8a6",
+                                                    transition: "width 250ms ease",
+                                                }}
+                                            />
+                                        </div>
+                                    )}
+                                </div>
+                            )}
+                        </section>
+                    )}
+
+                    {!FORCE_WASM && (
+                        <section
+                            style={{
+                                background: "var(--bg-surface)",
+                                border: "1px solid var(--border)",
+                                borderRadius: "10px",
+                                padding: "24px",
+                            }}
+                        >
+                            <h2 style={{ margin: "0 0 8px", fontSize: "18px" }}>
+                                Diagnostic Details Export &amp; SQLite Maintenance
+                            </h2>
+                            <p
+                                style={{
+                                    margin: "0 0 14px",
+                                    color: "var(--text-muted)",
+                                    fontSize: "13.5px",
+                                    lineHeight: 1.5,
+                                }}
+                            >
+                                Export a sanitized snapshot of runtime versions,
+                                SQLite table/index sizes (<code>dbstat</code>),
+                                format breakdown, metadata/GPS coverage, and
+                                analysis progress for troubleshooting or release
+                                benchmarking.{" "}
+                                <strong>
+                                    Privacy-safe: contains zero filenames, paths,
+                                    GPS coordinates, or personal metadata.
+                                </strong>
+                            </p>
+
+                            <div
+                                style={{
+                                    display: "flex",
+                                    gap: "10px",
+                                    flexWrap: "wrap",
+                                    alignItems: "center",
+                                }}
+                            >
+                                <button
+                                    type="button"
+                                    disabled={diagBusy}
+                                    onClick={() => {
+                                        setDiagBusy(true);
+                                        setDiagError(null);
+                                        getDiagnosticsExportMarkdown()
+                                            .then(async (res) => {
+                                                setDiagMarkdown(res.markdown);
+                                                try {
+                                                    await navigator.clipboard.writeText(
+                                                        res.markdown,
+                                                    );
+                                                    setDiagCopied(true);
+                                                    window.setTimeout(
+                                                        () =>
+                                                            setDiagCopied(
+                                                                false,
+                                                            ),
+                                                        2500,
+                                                    );
+                                                } catch {
+                                                    // Preview box below still allows manual copy
+                                                }
+                                            })
+                                            .catch((err: unknown) =>
+                                                setDiagError(
+                                                    err instanceof Error
+                                                        ? err.message
+                                                        : "Could not build diagnostics export.",
+                                                ),
+                                            )
+                                            .finally(() => setDiagBusy(false));
+                                    }}
+                                    style={{
+                                        padding: "9px 16px",
+                                        borderRadius: "8px",
+                                        border: "none",
+                                        background: "#2563eb",
+                                        color: "#ffffff",
+                                        fontWeight: 600,
+                                        fontSize: "13.5px",
+                                        cursor: diagBusy ? "wait" : "pointer",
+                                    }}
+                                >
+                                    {diagBusy
+                                        ? "Generating…"
+                                        : diagCopied
+                                          ? "✓ Copied Markdown Summary"
+                                          : "Copy Diagnostics (Markdown)"}
+                                </button>
+
+                                <a
+                                    href={getDiagnosticsExportJsonUrl()}
+                                    download
+                                    style={{
+                                        display: "inline-block",
+                                        padding: "9px 16px",
+                                        borderRadius: "8px",
+                                        border: "1px solid var(--border-strong)",
+                                        background: "var(--bg-surface)",
+                                        color: "var(--text-primary)",
+                                        textDecoration: "none",
+                                        fontWeight: 600,
+                                        fontSize: "13.5px",
+                                    }}
+                                >
+                                    Download Diagnostics (.json)
+                                </a>
+
+                                <button
+                                    type="button"
+                                    disabled={optimizingDb}
+                                    onClick={() => {
+                                        setOptimizingDb(true);
+                                        setOptimizeMsg(null);
+                                        optimizeCatalogDatabase()
+                                            .then((res) => {
+                                                setOptimizeMsg(
+                                                    `SQLite optimized (journal: ${res.journal_mode}, size: ${formatSize(res.database_size_bytes)}).`,
+                                                );
+                                            })
+                                            .catch((err: unknown) =>
+                                                setOptimizeMsg(
+                                                    err instanceof Error
+                                                        ? err.message
+                                                        : "Optimization failed.",
+                                                ),
+                                            )
+                                            .finally(() =>
+                                                setOptimizingDb(false),
+                                            );
+                                    }}
+                                    style={{
+                                        padding: "9px 16px",
+                                        borderRadius: "8px",
+                                        border: "1px solid var(--border-strong)",
+                                        background: "var(--bg-subtle)",
+                                        color: "var(--text-primary)",
+                                        fontWeight: 600,
+                                        fontSize: "13.5px",
+                                        cursor: optimizingDb
+                                            ? "wait"
+                                            : "pointer",
+                                    }}
+                                >
+                                    {optimizingDb
+                                        ? "Optimizing…"
+                                        : "Optimize SQLite & WAL Checkpoint"}
+                                </button>
+                            </div>
+
+                            {diagError && (
+                                <p
+                                    style={{
+                                        margin: "10px 0 0",
+                                        color: "var(--err-fg)",
+                                        fontSize: "13px",
+                                    }}
+                                >
+                                    {diagError}
+                                </p>
+                            )}
+                            {optimizeMsg && (
+                                <p
+                                    style={{
+                                        margin: "10px 0 0",
+                                        color: "var(--ok-fg)",
+                                        fontSize: "13px",
+                                        fontWeight: 600,
+                                    }}
+                                >
+                                    {optimizeMsg}
+                                </p>
+                            )}
+                            {diagMarkdown && (
+                                <div style={{ marginTop: "14px" }}>
+                                    <div
+                                        style={{
+                                            display: "flex",
+                                            justifyContent: "space-between",
+                                            alignItems: "center",
+                                            marginBottom: "6px",
+                                            fontSize: "12px",
+                                            color: "var(--text-muted)",
+                                        }}
+                                    >
+                                        <span>
+                                            Sanitized Markdown Diagnostics Preview
+                                        </span>
+                                        <button
+                                            type="button"
+                                            onClick={() => setDiagMarkdown(null)}
+                                            style={{
+                                                border: "none",
+                                                background: "transparent",
+                                                color: "var(--text-secondary)",
+                                                cursor: "pointer",
+                                                fontSize: "12px",
+                                            }}
+                                        >
+                                            Hide
+                                        </button>
+                                    </div>
+                                    <pre
+                                        style={{
+                                            margin: 0,
+                                            padding: "12px 14px",
+                                            borderRadius: "8px",
+                                            background: "#0f172a",
+                                            color: "#e2e8f0",
+                                            fontSize: "12px",
+                                            overflowX: "auto",
+                                            maxHeight: "320px",
+                                            fontFamily:
+                                                "ui-monospace, SFMono-Regular, Menlo, monospace",
+                                        }}
+                                    >
+                                        {diagMarkdown}
+                                    </pre>
+                                </div>
                             )}
                         </section>
                     )}
@@ -898,8 +1379,8 @@ function BackupCompareReportCard({
                 marginTop: "20px",
                 padding: "18px 20px",
                 borderRadius: "10px",
-                border: "1px solid #cbd5e1",
-                background: "#f8fafc",
+                border: "1px solid var(--border-strong)",
+                background: "var(--bg-subtle)",
             }}
         >
             <div
@@ -913,14 +1394,14 @@ function BackupCompareReportCard({
                 }}
             >
                 <div>
-                    <h3 style={{ margin: 0, fontSize: "16px", color: "#0f172a" }}>
+                    <h3 style={{ margin: 0, fontSize: "16px", color: "var(--text-primary)" }}>
                         Read-Only Backup Comparison Report
                     </h3>
                     <div
                         style={{
                             marginTop: "4px",
                             fontSize: "12.5px",
-                            color: "#475569",
+                            color: "var(--text-secondary)",
                         }}
                     >
                         Comparing older snapshot{" "}
@@ -945,9 +1426,9 @@ function BackupCompareReportCard({
                     style={{
                         padding: "5px 10px",
                         borderRadius: "6px",
-                        border: "1px solid #cbd5e1",
-                        background: "#ffffff",
-                        color: "#334155",
+                        border: "1px solid var(--border-strong)",
+                        background: "var(--bg-surface)",
+                        color: "var(--text-secondary)",
                         fontSize: "12px",
                         fontWeight: 600,
                         cursor: "pointer",
@@ -1014,8 +1495,8 @@ function BackupCompareReportCard({
             <div
                 style={{
                     overflowX: "auto",
-                    background: "#ffffff",
-                    border: "1px solid #e2e8f0",
+                    background: "var(--bg-surface)",
+                    border: "1px solid var(--border)",
                     borderRadius: "8px",
                     marginBottom: "16px",
                 }}
@@ -1030,9 +1511,9 @@ function BackupCompareReportCard({
                     <thead>
                         <tr
                             style={{
-                                background: "#f1f5f9",
+                                background: "var(--bg-muted)",
                                 textAlign: "left",
-                                color: "#475569",
+                                color: "var(--text-secondary)",
                             }}
                         >
                             <th style={{ padding: "8px 12px" }}>Metric</th>
@@ -1100,7 +1581,7 @@ function BackupCompareReportCard({
                         ].map((row) => (
                             <tr
                                 key={row.label}
-                                style={{ borderTop: "1px solid #e2e8f0" }}
+                                style={{ borderTop: "1px solid var(--border)" }}
                             >
                                 <td style={{ padding: "7px 12px", fontWeight: 500 }}>
                                     {row.label}
@@ -1110,7 +1591,7 @@ function BackupCompareReportCard({
                                         padding: "7px 12px",
                                         textAlign: "right",
                                         fontFamily: monoFont,
-                                        color: "#64748b",
+                                        color: "var(--text-muted)",
                                     }}
                                 >
                                     {row.oldVal}
@@ -1152,15 +1633,15 @@ function BackupCompareReportCard({
                         marginBottom: "14px",
                         padding: "12px 14px",
                         borderRadius: "8px",
-                        background: "#fef2f2",
-                        border: "1px solid #fecaca",
+                        background: "var(--err-bg)",
+                        border: "1px solid var(--err-border)",
                     }}
                 >
                     <div
                         style={{
                             fontWeight: 700,
                             fontSize: "13px",
-                            color: "#991b1b",
+                            color: "var(--err-fg)",
                             marginBottom: "6px",
                         }}
                     >
@@ -1199,15 +1680,15 @@ function BackupCompareReportCard({
                         marginBottom: "14px",
                         padding: "12px 14px",
                         borderRadius: "8px",
-                        background: "#fffbeb",
-                        border: "1px solid #fde68a",
+                        background: "var(--warn-bg)",
+                        border: "1px solid var(--warn-border)",
                     }}
                 >
                     <div
                         style={{
                             fontWeight: 700,
                             fontSize: "13px",
-                            color: "#92400e",
+                            color: "var(--warn-fg)",
                             marginBottom: "6px",
                         }}
                     >
@@ -1221,7 +1702,7 @@ function BackupCompareReportCard({
                             paddingLeft: "18px",
                             fontSize: "12px",
                             fontFamily: monoFont,
-                            color: "#78350f",
+                            color: "var(--warn-fg)",
                             maxHeight: "180px",
                             overflowY: "auto",
                         }}
@@ -1241,7 +1722,7 @@ function BackupCompareReportCard({
                         style={{
                             cursor: "pointer",
                             fontWeight: 600,
-                            color: "#334155",
+                            color: "var(--text-secondary)",
                         }}
                     >
                         Moved / Deduplicated Files ({totalMoved.toLocaleString()}
@@ -1253,7 +1734,7 @@ function BackupCompareReportCard({
                             paddingLeft: "18px",
                             fontSize: "12px",
                             fontFamily: monoFont,
-                            color: "#475569",
+                            color: "var(--text-secondary)",
                             maxHeight: "160px",
                             overflowY: "auto",
                         }}
@@ -1276,7 +1757,7 @@ function BackupCompareReportCard({
                         style={{
                             cursor: "pointer",
                             fontWeight: 600,
-                            color: "#047857",
+                            color: "var(--ok-fg)",
                         }}
                     >
                         Added Files ({changes.added_count.toLocaleString()},
@@ -1288,7 +1769,7 @@ function BackupCompareReportCard({
                             paddingLeft: "18px",
                             fontSize: "12px",
                             fontFamily: monoFont,
-                            color: "#334155",
+                            color: "var(--text-secondary)",
                             maxHeight: "160px",
                             overflowY: "auto",
                         }}
@@ -1317,11 +1798,11 @@ function CompareTile({
     tone: "ok" | "info" | "neutral" | "warn" | "danger";
 }) {
     const palette = {
-        ok: { bg: "#ecfdf5", border: "#a7f3d0", text: "#047857" },
-        info: { bg: "#eff6ff", border: "#bfdbfe", text: "#1d4ed8" },
-        neutral: { bg: "#ffffff", border: "#e2e8f0", text: "#0f172a" },
-        warn: { bg: "#fffbeb", border: "#fde68a", text: "#b45309" },
-        danger: { bg: "#fef2f2", border: "#fecaca", text: "#b91c1c" },
+        ok: { bg: "var(--ok-bg)", border: "var(--ok-border)", text: "var(--ok-fg)" },
+        info: { bg: "var(--accent-soft)", border: "var(--accent-border)", text: "var(--link)" },
+        neutral: { bg: "var(--bg-surface)", border: "var(--border)", text: "var(--text-primary)" },
+        warn: { bg: "var(--warn-bg)", border: "var(--warn-border)", text: "var(--warn-fg)" },
+        danger: { bg: "var(--err-bg)", border: "var(--err-border)", text: "var(--err-fg)" },
     }[tone];
 
     return (
@@ -1339,7 +1820,7 @@ function CompareTile({
                     fontWeight: 700,
                     textTransform: "uppercase",
                     letterSpacing: "0.04em",
-                    color: "#64748b",
+                    color: "var(--text-muted)",
                 }}
             >
                 {label}
@@ -1354,7 +1835,7 @@ function CompareTile({
             >
                 {value}
             </div>
-            <div style={{ fontSize: "11.5px", color: "#64748b", marginTop: "2px" }}>
+            <div style={{ fontSize: "11.5px", color: "var(--text-muted)", marginTop: "2px" }}>
                 {sub}
             </div>
         </div>

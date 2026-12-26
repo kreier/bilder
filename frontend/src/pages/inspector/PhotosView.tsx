@@ -189,7 +189,7 @@ function PhotoList({
                         alignItems: "center",
                         gap: "5px",
                         fontSize: "13px",
-                        color: "#334155",
+                        color: "var(--text-secondary)",
                         cursor: "pointer",
                     }}
                 >
@@ -207,7 +207,7 @@ function PhotoList({
                         alignItems: "center",
                         gap: "5px",
                         fontSize: "13px",
-                        color: "#334155",
+                        color: "var(--text-secondary)",
                         cursor: "pointer",
                     }}
                 >
@@ -220,14 +220,14 @@ function PhotoList({
                 </label>
 
                 {data && (
-                    <span style={{ fontSize: "13px", color: "#64748b" }}>
+                    <span style={{ fontSize: "13px", color: "var(--text-muted)" }}>
                         {data.total.toLocaleString()} logical photo(s)
                     </span>
                 )}
             </div>
 
             {error && <ErrorBanner message={error} />}
-            {!error && !data && <p style={{ color: "#64748b" }}>Loading photos…</p>}
+            {!error && !data && <p style={{ color: "var(--text-muted)" }}>Loading photos…</p>}
             {!error && data && data.photos.length === 0 && (
                 <EmptyState message="No logical Photos match the current filter." />
             )}
@@ -291,7 +291,7 @@ function PhotoList({
                                         style={{
                                             ...tdStyle,
                                             fontSize: "12.5px",
-                                            color: "#334155",
+                                            color: "var(--text-secondary)",
                                             whiteSpace: "nowrap",
                                         }}
                                     >
@@ -310,7 +310,7 @@ function PhotoList({
                                                 style={{
                                                     ...monoStyle,
                                                     fontSize: "11.5px",
-                                                    color: "#64748b",
+                                                    color: "var(--text-muted)",
                                                 }}
                                             >
                                                 {photo.width}×{photo.height}
@@ -321,7 +321,7 @@ function PhotoList({
                                         <strong>{photo.file_count}</strong>{" "}
                                         <span
                                             style={{
-                                                color: "#64748b",
+                                                color: "var(--text-muted)",
                                                 fontSize: "12px",
                                             }}
                                         >
@@ -494,7 +494,7 @@ function PhotoDetail({
     }
 
     if (!data) {
-        return <p style={{ color: "#64748b" }}>Loading Photo #{photoId}…</p>;
+        return <p style={{ color: "var(--text-muted)" }}>Loading Photo #{photoId}…</p>;
     }
 
     const {
@@ -541,7 +541,7 @@ function PhotoDetail({
                             ? ` — ${canonical_metadata.title}`
                             : ""}
                     </h2>
-                    <div style={{ fontSize: "12.5px", color: "#64748b" }}>
+                    <div style={{ fontSize: "12.5px", color: "var(--text-muted)" }}>
                         Created {formatTimestamp(photo.created_at)} · Updated{" "}
                         {formatTimestamp(photo.updated_at)}
                     </div>
@@ -549,8 +549,8 @@ function PhotoDetail({
 
                 <div
                     style={{
-                        background: "#f8fafc",
-                        border: "1px solid #e2e8f0",
+                        background: "var(--bg-subtle)",
+                        border: "1px solid var(--border)",
                         borderRadius: "8px",
                         padding: "12px 14px",
                     }}
@@ -561,7 +561,7 @@ function PhotoDetail({
                             fontWeight: 700,
                             textTransform: "uppercase",
                             letterSpacing: "0.05em",
-                            color: "#64748b",
+                            color: "var(--text-muted)",
                             marginBottom: "6px",
                         }}
                     >
@@ -601,14 +601,14 @@ function PhotoDetail({
                         )}
                     </div>
                     {canonical_metadata?.reconciled_at && (
-                        <span style={{ fontSize: "12px", color: "#64748b" }}>
+                        <span style={{ fontSize: "12px", color: "var(--text-muted)" }}>
                             Reconciled {formatTimestamp(canonical_metadata.reconciled_at)}
                         </span>
                     )}
                 </div>
 
                 {canonicalRows.length === 0 ? (
-                    <p style={{ margin: 0, color: "#64748b", fontSize: "13.5px" }}>
+                    <p style={{ margin: 0, color: "var(--text-muted)", fontSize: "13.5px" }}>
                         No metadata observations recorded yet. Rescan the folder to
                         extract EXIF, XMP, and filesystem metadata.
                     </p>
@@ -638,7 +638,7 @@ function PhotoDetail({
                                     key={row.field}
                                     style={{ display: "contents" }}
                                 >
-                                    <dt style={{ color: "#64748b" }}>{row.label}</dt>
+                                    <dt style={{ color: "var(--text-muted)" }}>{row.label}</dt>
                                     <dd
                                         style={{
                                             margin: 0,
@@ -695,10 +695,10 @@ function PhotoDetail({
                                                 style={{
                                                     padding: "8px 10px",
                                                     borderRadius: "6px",
-                                                    background: "#fffbeb",
-                                                    border: "1px solid #fde68a",
+                                                    background: "var(--warn-bg)",
+                                                    border: "1px solid var(--warn-border)",
                                                     fontSize: "12px",
-                                                    color: "#78350f",
+                                                    color: "var(--warn-fg)",
                                                     display: "flex",
                                                     flexDirection: "column",
                                                     gap: "4px",
@@ -740,7 +740,7 @@ function PhotoDetail({
                                                             {hint && (
                                                                 <span
                                                                     style={{
-                                                                        color: "#92400e",
+                                                                        color: "var(--warn-fg)",
                                                                     }}
                                                                 >
                                                                     ({hint})
@@ -764,7 +764,7 @@ function PhotoDetail({
                         style={{
                             marginTop: "18px",
                             paddingTop: "16px",
-                            borderTop: "1px solid #e2e8f0",
+                            borderTop: "1px solid var(--border)",
                             display: "flex",
                             flexDirection: "column",
                             gap: "10px",
@@ -776,7 +776,7 @@ function PhotoDetail({
                                 fontWeight: 700,
                                 textTransform: "uppercase",
                                 letterSpacing: "0.05em",
-                                color: "#64748b",
+                                color: "var(--text-muted)",
                             }}
                         >
                             Manual Catalog Override (Precedence: manual &gt; xmp &gt;
@@ -924,7 +924,7 @@ function PhotoDetail({
                                                             style={{
                                                                 ...monoStyle,
                                                                 fontSize: "11.5px",
-                                                                color: "#64748b",
+                                                                color: "var(--text-muted)",
                                                             }}
                                                         >
                                                             {typeof obs.evidence ===
@@ -959,7 +959,7 @@ function PhotoDetail({
                                                 style={{
                                                     ...tdStyle,
                                                     fontSize: "12px",
-                                                    color: "#64748b",
+                                                    color: "var(--text-muted)",
                                                     whiteSpace: "nowrap",
                                                 }}
                                             >
@@ -978,11 +978,11 @@ function PhotoDetail({
                 <section
                     style={{
                         ...cardStyle,
-                        background: "#fef2f2",
-                        borderColor: "#fecaca",
+                        background: "var(--err-bg)",
+                        borderColor: "var(--err-border)",
                     }}
                 >
-                    <h3 style={{ margin: "0 0 10px", fontSize: "15px", color: "#991b1b" }}>
+                    <h3 style={{ margin: "0 0 10px", fontSize: "15px", color: "var(--err-fg)" }}>
                         Hash Conflict Flagged (Human Review Required)
                     </h3>
                     <p style={{ margin: "0 0 12px", fontSize: "13.5px", color: "#7f1d1d" }}>
@@ -999,8 +999,8 @@ function PhotoDetail({
                                     alignItems: "center",
                                     gap: "10px",
                                     flexWrap: "wrap",
-                                    background: "#ffffff",
-                                    border: "1px solid #fecaca",
+                                    background: "var(--bg-surface)",
+                                    border: "1px solid var(--err-border)",
                                     borderRadius: "8px",
                                     padding: "10px 12px",
                                     fontSize: "13px",
@@ -1157,7 +1157,7 @@ function PhotoDetail({
                         Source Photos ({derivations.sources.length})
                     </h3>
                     {derivations.sources.length === 0 ? (
-                        <p style={{ margin: 0, color: "#64748b", fontSize: "13.5px" }}>
+                        <p style={{ margin: 0, color: "var(--text-muted)", fontSize: "13.5px" }}>
                             This Photo is not derived from any parent Photo.
                         </p>
                     ) : (
@@ -1166,7 +1166,7 @@ function PhotoDetail({
                                 <div
                                     key={src.id}
                                     style={{
-                                        border: "1px solid #e2e8f0",
+                                        border: "1px solid var(--border)",
                                         borderRadius: "8px",
                                         padding: "12px",
                                     }}
@@ -1193,7 +1193,7 @@ function PhotoDetail({
                                         <div
                                             style={{
                                                 ...monoStyle,
-                                                color: "#475569",
+                                                color: "var(--text-secondary)",
                                                 marginBottom: "8px",
                                             }}
                                         >
@@ -1212,7 +1212,7 @@ function PhotoDetail({
                         Derived Photos ({derivations.derivatives.length})
                     </h3>
                     {derivations.derivatives.length === 0 ? (
-                        <p style={{ margin: 0, color: "#64748b", fontSize: "13.5px" }}>
+                        <p style={{ margin: 0, color: "var(--text-muted)", fontSize: "13.5px" }}>
                             No derived Photos reference this Photo as a source.
                         </p>
                     ) : (
@@ -1221,7 +1221,7 @@ function PhotoDetail({
                                 <div
                                     key={der.id}
                                     style={{
-                                        border: "1px solid #e2e8f0",
+                                        border: "1px solid var(--border)",
                                         borderRadius: "8px",
                                         padding: "12px",
                                     }}
@@ -1248,7 +1248,7 @@ function PhotoDetail({
                                         <div
                                             style={{
                                                 ...monoStyle,
-                                                color: "#475569",
+                                                color: "var(--text-secondary)",
                                                 marginBottom: "8px",
                                             }}
                                         >
