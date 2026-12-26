@@ -470,3 +470,57 @@ def test_multi_index_hashing_matches_bruteforce_and_backup_export_db_size_bulk_a
         assert cleared["removed_files"] >= 2
         assert cleared["cache"]["file_count"] == 0
 
+
+def test_scanner_v2_in_memory_xmp_and_o1_finalization_no_iterdir_storm(tmp_path, monkeypatch):
+    """Verify Pass 1/2 scanner uses in-memory XMP + companion/sha256 indexes with zero Path.iterdir calls."""
+
+    from pathlib import Path as _Path
+
+    photos_dir = tmp_path / "large_folder"
+    photos_dir.mkdir()
+
+    # Create 40 photos + 1 RAW+JPEG pair + 1 XMP sidecar
+    for i in range(40):
+        (photos_dir / f"IMG_{i:04d}.jpg").write_bytes(
+            _build_synthetic_jpeg(
+                exif_bytes=_build_tiff_exif(dt_original=f"2024:07:01 12:00:{i % 60:02d}"),
+                width=1200 + i,
+                height=900,
+            )
+        )
+    (photos_dir / "IMG_0000.nef").write_bytes(b"raw-companion-bytes")
+    (photos_dir / "IMG_0001.xmp").write_text(
+        """<x:xmpmeta xmlns:x="adobe:ns:meta/">
+          <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+                   xmlns:dc="http://purl.org/dc/elements/1.1/">
+            <rdf:Description>
+              <dc:title><rdf:Alt><rdf:li xml:lang="x-default">Sidecar Checked</rdf:li></rdf:Alt></dc:title>
+            </rdf:Description>
+          </rdf:RDF>
+        </x:xmpmeta>""",
+        encoding="utf-8",
+    )
+
+    def _forbid_iterdir(self):
+        raise AssertionError("Path.iterdir() should not be called during scan_catalog!")
+
+    monkeypatch.setattr(_Path, "iterdir", _forbid_iterdir)
+
+    catalog_db = tmp_path / "catalog.db"
+    summary = scan_catalog(catalog_db, photos_dir, label="Fast Archive")
+    assert summary.status == "completed"
+    assert summary.discovered == 41  # 40 JPG + 1 NEF
+
+    conn = connect_catalog(catalog_db)
+    try:
+        # RAW+JPEG companion grouped under one logical Photo -> 40 distinct Photos
+        photo_count = conn.execute("SELECT COUNT(*) FROM photo").fetchone()[0]
+        assert photo_count == 40
+        # Sidecar XMP title was still extracted via in-memory known_xmp_by_dir
+        titled = conn.execute(
+            "SELECT title FROM photo_metadata WHERE title = 'Sidecar Checked'"
+        ).fetchall()
+        assert len(titled) == 1
+    finally:
+        conn.close()
+

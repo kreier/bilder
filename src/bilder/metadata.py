@@ -406,6 +406,7 @@ def extract_and_record_file_metadata(
     file_path: Path,
     root_path: Path | None = None,
     filesystem_mtime: str | None = None,
+    known_xmp_by_dir: dict[Path, dict[str, Path]] | None = None,
     commit: bool = True,
 ) -> int:
     """Extract EXIF/XMP/filesystem metadata for a FileVersion and reconcile its Photo."""
@@ -414,6 +415,7 @@ def extract_and_record_file_metadata(
         file_path,
         root_path=root_path,
         filesystem_mtime=filesystem_mtime,
+        known_xmp_by_dir=known_xmp_by_dir,
     )
     if not extracted:
         return 0

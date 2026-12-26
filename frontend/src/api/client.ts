@@ -349,7 +349,7 @@ export async function getUpdateStatus(refresh = false): Promise<UpdateStatus> {
     if (FORCE_WASM) {
         return {
             repo: "kreier/bilder",
-            current_version: "0.8.0",
+            current_version: "0.8.1",
             latest_version: null,
             latest_tag: null,
             release_name: null,

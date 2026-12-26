@@ -38,7 +38,8 @@ from .catalog import (
     update_file_state,
     update_photo_status,
 )
-from .metadata import extract_and_record_file_metadata
+from .metadata import extract_and_record_file_metadata, record_extracted_observations
+from .metadata_extract import extract_file_metadata
 from .sources import is_hidden_entry
 
 SCANNER_VERSION = __version__
@@ -371,6 +372,8 @@ def scan_catalog(
     connection = connect_catalog(database_path)
     try:
         initialize_catalog(connection)
+        # Give SQLite a 16 MB in-RAM page cache for fast bulk catalog updates on Pi 4
+        connection.execute("PRAGMA cache_size = -16000")
 
         # Check availability BEFORE modifying existing state
         if not root.exists() or not root.is_dir():
@@ -514,6 +517,22 @@ def scan_catalog(
                 cancel_event=cancel_event,
             )
 
+            # Pre-index all .xmp sidecars in memory so metadata extraction never runs NAS iterdir()/stat()
+            known_xmp_by_dir: dict[Path, dict[str, Path]] = {}
+            for _rel, full_file in discovered_entries:
+                if full_file.suffix.lower() == ".xmp":
+                    known_xmp_by_dir.setdefault(full_file.parent, {})[
+                        full_file.name.lower()
+                    ] = full_file
+
+            # Pre-load file_version_ids that already have metadata so rescans skip per-file COUNT queries
+            versions_with_metadata: set[int] = {
+                int(r["file_version_id"])
+                for r in connection.execute(
+                    "SELECT DISTINCT file_version_id FROM metadata_observation WHERE file_version_id IS NOT NULL"
+                ).fetchall()
+            }
+
             seen_file_paths: set[str] = set()
             seen_finding_paths: set[str] = set()
             pending_new_photos: list[dict[str, Any]] = []
@@ -576,29 +595,26 @@ def scan_catalog(
                             and str(existing["latest_mtime"]) == mtime_iso
                         ):
                             # Backfill Phase 3 metadata on unchanged files scanned before Phase 3
-                            obs_count = int(
-                                connection.execute(
-                                    "SELECT COUNT(*) AS count FROM metadata_observation WHERE file_version_id = ?",
-                                    (int(existing["latest_version_id"]),),
-                                ).fetchone()["count"]
-                            )
-                            if obs_count == 0:
+                            latest_ver_id = int(existing["latest_version_id"])
+                            if latest_ver_id not in versions_with_metadata:
                                 summary.metadata_observations += (
                                     extract_and_record_file_metadata(
                                         connection,
                                         photo_id=photo_id,
                                         file_id=file_id,
-                                        file_version_id=int(existing["latest_version_id"]),
+                                        file_version_id=latest_ver_id,
                                         scan_run_id=scan_run_id,
                                         file_path=full_path,
                                         root_path=root,
                                         filesystem_mtime=mtime_iso,
+                                        known_xmp_by_dir=known_xmp_by_dir,
                                         commit=False,
                                     )
                                 )
+                                versions_with_metadata.add(latest_ver_id)
                             summary.unchanged += 1
                             files_processed += 1
-                            if files_processed % 100 == 0:
+                            if files_processed % 250 == 0:
                                 connection.commit()
                             emit_progress(rel_path)
                             continue
@@ -641,6 +657,7 @@ def scan_catalog(
                                     file_path=full_path,
                                     root_path=root,
                                     filesystem_mtime=mtime_iso,
+                                    known_xmp_by_dir=known_xmp_by_dir,
                                     commit=False,
                                 )
                             )
@@ -682,6 +699,13 @@ def scan_catalog(
                             continue
 
                         summary.bytes_hashed += size_bytes
+                        # Extract header metadata right now while file is hot in OS page cache
+                        extracted_obs = extract_file_metadata(
+                            full_path,
+                            root_path=root,
+                            filesystem_mtime=mtime_iso,
+                            known_xmp_by_dir=known_xmp_by_dir,
+                        )
                         pending_new_photos.append(
                             {
                                 "rel_path": rel_path,
@@ -690,6 +714,7 @@ def scan_catalog(
                                 "sha256": digest,
                                 "size_bytes": size_bytes,
                                 "filesystem_mtime": mtime_iso,
+                                "extracted_obs": extracted_obs,
                             }
                         )
                         files_processed += 1
@@ -775,6 +800,63 @@ def scan_catalog(
                     if sha:
                         disappeared_by_sha256.setdefault(str(sha), []).append(rec)
 
+            # Pre-load O(1) in-memory indexes for Pass 2 (eliminates O(N^2) SQL scans across 74k+ files)
+            present_photos_by_sha256: dict[str, set[int]] = {}
+            for r in connection.execute(
+                """
+                SELECT f.photo_id, fv.sha256
+                FROM file f
+                JOIN file_version fv ON fv.file_id = f.id
+                WHERE f.state = 'present'
+                  AND fv.id = (
+                      SELECT MAX(fv2.id) FROM file_version fv2 WHERE fv2.file_id = f.id
+                  )
+                """
+            ).fetchall():
+                present_photos_by_sha256.setdefault(str(r["sha256"]), set()).add(
+                    int(r["photo_id"])
+                )
+
+            companion_index: dict[tuple[str, str], list[tuple[str, int]]] = {}
+
+            def _index_companion(rel_path_str: str, pid: int) -> None:
+                p = Path(rel_path_str)
+                ext_l = p.suffix.lower()
+                if ext_l in RAW_EXTENSIONS or ext_l in COMPANION_IMAGE_EXTENSIONS:
+                    parent_p = "" if str(p.parent) == "." else p.parent.as_posix()
+                    companion_index.setdefault((parent_p, p.stem.lower()), []).append(
+                        (ext_l, pid)
+                    )
+
+            def _lookup_companion(rel_path_str: str) -> int | None:
+                p = Path(rel_path_str)
+                ext_l = p.suffix.lower()
+                if ext_l in RAW_EXTENSIONS:
+                    target_exts = COMPANION_IMAGE_EXTENSIONS
+                elif ext_l in COMPANION_IMAGE_EXTENSIONS:
+                    target_exts = RAW_EXTENSIONS
+                else:
+                    return None
+                parent_p = "" if str(p.parent) == "." else p.parent.as_posix()
+                for cand_ext, cand_pid in companion_index.get(
+                    (parent_p, p.stem.lower()), ()
+                ):
+                    if cand_ext in target_exts:
+                        return cand_pid
+                return None
+
+            for r in connection.execute(
+                """
+                SELECT photo_id, rel_path
+                FROM file
+                WHERE scan_root_id = ?
+                  AND state = 'present'
+                ORDER BY id ASC
+                """,
+                (scan_root_id,),
+            ).fetchall():
+                _index_companion(str(r["rel_path"]), int(r["photo_id"]))
+
             claimed_moved_file_ids: set[int] = set()
 
             for pending_idx, item in enumerate(pending_new_photos, start=1):
@@ -783,7 +865,7 @@ def scan_catalog(
                 if (
                     pending_idx == 1
                     or pending_idx == total_pending
-                    or pending_idx % 10 == 0
+                    or pending_idx % 50 == 0
                 ):
                     emit_progress(
                         None,
@@ -814,6 +896,7 @@ def scan_catalog(
                         new_filename=item["filename"],
                         commit=False,
                     )
+                    _index_companion(rel_path, photo_id)
                     record_scan_event(
                         connection,
                         scan_run_id=scan_run_id,
@@ -829,13 +912,13 @@ def scan_catalog(
                         commit=False,
                     )
                     summary.moved += 1
-                    if pending_idx % 100 == 0:
+                    if pending_idx % 250 == 0:
                         connection.commit()
                     continue
 
-                # 2. New physical File: determine conservative logical Photo association
+                # 2. New physical File: determine conservative logical Photo association in O(1)
                 match_reason = "new_photo"
-                matching_photos = _find_exact_hash_photos(connection, digest)
+                matching_photos = sorted(present_photos_by_sha256.get(digest, ()))
                 if len(matching_photos) == 1:
                     photo_id = matching_photos[0]
                     match_reason = "exact_sha256"
@@ -859,11 +942,7 @@ def scan_catalog(
                         commit=False,
                     )
                 else:
-                    companion_photo_id = _find_raw_jpeg_companion_photo(
-                        connection,
-                        scan_root_id=scan_root_id,
-                        rel_path=rel_path,
-                    )
+                    companion_photo_id = _lookup_companion(rel_path)
                     if companion_photo_id is not None:
                         photo_id = companion_photo_id
                         match_reason = "raw_jpeg_companion"
@@ -887,19 +966,20 @@ def scan_catalog(
                     filesystem_mtime=mtime_iso,
                     commit=False,
                 )
-                summary.metadata_observations += (
-                    extract_and_record_file_metadata(
+                present_photos_by_sha256.setdefault(digest, set()).add(photo_id)
+                _index_companion(rel_path, photo_id)
+
+                extracted_obs = item.get("extracted_obs")
+                if extracted_obs:
+                    summary.metadata_observations += record_extracted_observations(
                         connection,
                         photo_id=photo_id,
                         file_id=file_id,
                         file_version_id=version_id,
                         scan_run_id=scan_run_id,
-                        file_path=item["full_path"],
-                        root_path=root,
-                        filesystem_mtime=mtime_iso,
+                        observations=extracted_obs,
                         commit=False,
                     )
-                )
                 record_scan_event(
                     connection,
                     scan_run_id=scan_run_id,
@@ -927,7 +1007,7 @@ def scan_catalog(
                     commit=False,
                 )
                 summary.discovered += 1
-                if pending_idx % 100 == 0:
+                if pending_idx % 250 == 0:
                     connection.commit()
 
             connection.commit()

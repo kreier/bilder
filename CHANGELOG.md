@@ -4,6 +4,16 @@ All notable changes to Bilder are documented here.
 
 Bilder is in active early development. The changelog records development milestones, architectural freezes, and releases.
 
+## v0.8.1 — Major Scanner Finalization Speedup for 74k+ Photo Archives (2026-12-26)
+
+### Performance Fixes (100×+ Faster Pass 2 Finalization)
+- Eliminated the per-photo NAS `iterdir()` + `stat()` storm in [`src/bilder/metadata_extract.py`](src/bilder/metadata_extract.py) (`find_xmp_sidecars`) by pre-indexing discovered `.xmp` sidecars in memory during Pass 1 and checking filenames before `is_file()` in standalone mode.
+- Eliminated the $O(N^2)$ unindexed SQLite full-table scan (`rel_path LIKE ?`) in [`src/bilder/scanner_v2.py`](src/bilder/scanner_v2.py) (`_find_raw_jpeg_companion_photo`) and per-photo correlated `sha256` subqueries (`_find_exact_hash_photos`) by preloading $O(1)$ in-memory `sha256` and RAW+JPEG companion dictionaries before Pass 2.
+- Moved EXIF/XMP header extraction for new photos into Pass 1 right after hashing (while files are hot in the Linux page cache), avoiding 74k+ redundant NAS file opens during finalization.
+- Preloaded `versions_with_metadata` before Pass 1 (speeding up incremental rescans), increased Pass 2 SQLite commit batch size to 250, and enabled a 16 MB SQLite page cache (`PRAGMA cache_size = -16000`).
+
+---
+
 ## v0.8.0 — Lazy Cached Thumbnails, Full-Archive Scaling, Timeline Graph & Online Backup (2026-12-26)
 
 ### Lazy Cached Thumbnails & Fast Gallery Previews

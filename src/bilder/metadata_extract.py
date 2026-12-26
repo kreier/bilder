@@ -721,21 +721,40 @@ def _extract_tiff_or_raw(path: Path) -> list[ExtractedObservation]:
     return parse_tiff_exif(header, container_label=f"tiff_{path.suffix.lower().lstrip('.')}")
 
 
-def find_xmp_sidecars(file_path: Path) -> list[Path]:
+def find_xmp_sidecars(
+    file_path: Path,
+    *,
+    known_xmp_by_dir: dict[Path, dict[str, Path]] | None = None,
+) -> list[Path]:
     """Return companion .xmp sidecar paths in the same directory (deterministic order)."""
 
     parent = file_path.parent
+    target_names = (
+        f"{file_path.stem.lower()}.xmp",
+        f"{file_path.name.lower()}.xmp",
+    )
+
+    if known_xmp_by_dir is not None:
+        dir_map = known_xmp_by_dir.get(parent)
+        if not dir_map:
+            return []
+        matches: list[Path] = []
+        seen: set[Path] = set()
+        for name in sorted(set(target_names)):
+            found = dir_map.get(name)
+            if found is not None and found not in seen:
+                seen.add(found)
+                matches.append(found)
+        return matches
+
     if not parent.is_dir():
         return []
 
-    target_names = {
-        f"{file_path.stem.lower()}.xmp",
-        f"{file_path.name.lower()}.xmp",
-    }
-    matches: list[Path] = []
+    target_set = set(target_names)
+    matches = []
     try:
         for entry in sorted(parent.iterdir(), key=lambda p: p.name.lower()):
-            if entry.is_file() and entry.name.lower() in target_names:
+            if entry.name.lower() in target_set and entry.is_file():
                 matches.append(entry)
     except OSError:
         return []
@@ -747,6 +766,7 @@ def extract_file_metadata(
     *,
     root_path: Path | None = None,
     filesystem_mtime: str | None = None,
+    known_xmp_by_dir: dict[Path, dict[str, Path]] | None = None,
 ) -> list[ExtractedObservation]:
     """Extract all deterministic EXIF, XMP (embedded + sidecar), and filesystem observations."""
 
@@ -767,7 +787,7 @@ def extract_file_metadata(
         pass
 
     # Companion .xmp sidecars
-    for sidecar in find_xmp_sidecars(file_path):
+    for sidecar in find_xmp_sidecars(file_path, known_xmp_by_dir=known_xmp_by_dir):
         try:
             sidecar_bytes = sidecar.read_bytes()
         except OSError:
