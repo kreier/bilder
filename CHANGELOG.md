@@ -4,6 +4,27 @@ All notable changes to Bilder are documented here.
 
 Bilder is in active early development. The changelog records development milestones, architectural freezes, and releases.
 
+## v0.7.0 — Phase 6 Advanced Analysis, Perceptual Hashing & Proposals (2026-12-26)
+
+### Architecture & Schema (ADR 0005)
+- Adopted [ADR 0005: Phase 6 Advanced Analysis — Perceptual Hashing, Clustering & Non-Authoritative Proposals](docs/decisions/0005-phase-6-advanced-analysis.md).
+- Extended [`src/bilder/catalog.py`](src/bilder/catalog.py) backwards-compatibly with `photo_visual_signature`, `analysis_cluster`, `analysis_cluster_member`, and `analysis_proposal` enforcing the invariant that **AI/analysis can propose while the deterministic catalogue remains authoritative**.
+
+### Perceptual Hashing, Clustering & Non-Authoritative Proposals Engine
+- Added [`src/bilder/perceptual.py`](src/bilder/perceptual.py) computing 64-bit DCT **pHash**, 64-bit gradient **dHash**, 64-bit **aHash**, and 12-bin RGB color signatures with `pillow` acceleration (plus a pure-Python stdlib PNG/BMP fallback decoder).
+- Added [`src/bilder/analysis.py`](src/bilder/analysis.py), background analysis job coordination in [`src/bilder/jobs.py`](src/bilder/jobs.py), and `/api/analysis/*` routes in [`src/bilder/api/analysis.py`](src/bilder/api/analysis.py):
+  - Incremental perceptual fingerprinting (skips already-analyzed `FileVersion`s).
+  - Visual similarity clustering (`visual_similarity`), camera burst detection (`burst`), and chronological event grouping (`event`).
+  - Non-authoritative proposal queue (`visual_duplicate`, `metadata_date_from_filename`, `metadata_conflict_resolution`, `collection_suggestion`, and extensible `person_tag_suggestion`) with permanent dismissal memory (`dedupe_key`) and safe, reversible catalogue-only acceptance actions.
+  - On-demand visual similarity discovery (`GET /api/analysis/photos/{photo_id}/similar`).
+
+### Scanner Polish, Analysis UI & Documentation
+- Updated [`src/bilder/scanner_v2.py`](src/bilder/scanner_v2.py), [`src/bilder/jobs.py`](src/bilder/jobs.py), and [`frontend/src/pages/Browse.tsx`](frontend/src/pages/Browse.tsx) to report live **`Finalizing catalogue…`** progress during Pass 2 catalogue writes and check `Cancel Scan` cooperatively throughout discovery, hashing, and finalization.
+- Added the **Analysis** page ([`frontend/src/pages/Analysis.tsx`](frontend/src/pages/Analysis.tsx)) and sidebar link (`#/analysis`) with coverage cards, live progress banner, Proposals review queue, Cluster browser, and Find Visually Similar lookup.
+- Updated [`README.md`](README.md) to reflect the completed 6-stage architecture, self-hosted Docker/Pi 4 setup, and local development workflow, and added automated tests in [`tests/test_analysis.py`](tests/test_analysis.py).
+
+---
+
 ## v0.6.0 — Phase 5 Structured Search, Timeline & Virtual Collections (2026-12-26)
 
 ### Architecture & Schema (ADR 0004)

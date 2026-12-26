@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 
 import { getHealth } from "./api/client";
 import AppLayout, { type SectionId } from "./layouts/AppLayout";
+import Analysis from "./pages/Analysis";
 import Browse from "./pages/Browse";
 import Collections from "./pages/Collections";
 import Database from "./pages/Database";
@@ -20,6 +21,7 @@ const VALID_SECTIONS = new Set<SectionId>([
     "search",
     "timeline",
     "collections",
+    "analysis",
     "scans",
     "database",
     "diagnostics",
@@ -39,7 +41,7 @@ function App() {
     const [activeSection, setActiveSection] = useState<SectionId>(() =>
         readSectionFromHash(),
     );
-    const [version, setVersion] = useState("0.6.0");
+    const [version, setVersion] = useState("0.7.0");
 
     useEffect(() => {
         const handleHashChange = () => {
@@ -90,6 +92,8 @@ function App() {
                 return <Timeline />;
             case "collections":
                 return <Collections />;
+            case "analysis":
+                return <Analysis />;
             case "scans":
                 return <Scans />;
             case "database":

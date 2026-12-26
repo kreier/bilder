@@ -254,6 +254,8 @@ Search should operate on the structured catalogue rather than repeatedly scannin
 
 # Phase 6 — Advanced Analysis
 
+**Completed (`v0.7.0`)**
+
 Only after the deterministic foundation, metadata, preservation and search systems are reliable:
 
 ```text

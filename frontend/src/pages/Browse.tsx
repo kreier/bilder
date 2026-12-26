@@ -575,7 +575,11 @@ BILDER_SMB_PASSWORD=change-me`}
                         <div>
                             <strong>
                                 {scanJob.status === "running"
-                                    ? `Scanning ${scanJob.rel_path || "Root"}…`
+                                    ? scanJob.phase === "finalizing"
+                                        ? `Finalizing catalogue (${scanJob.rel_path || "Root"})…`
+                                        : scanJob.phase === "discovering"
+                                          ? `Discovering files in ${scanJob.rel_path || "Root"}…`
+                                          : `Scanning ${scanJob.rel_path || "Root"}…`
                                     : scanJob.status === "completed"
                                       ? `Scan completed (Session #${scanJob.scan_session_id ?? "?"})`
                                       : scanJob.status === "cancelled"
@@ -591,9 +595,11 @@ BILDER_SMB_PASSWORD=change-me`}
                             >
                                 {scanJob.files_processed.toLocaleString()} files
                                 hashed · {formatBytes(scanJob.bytes_hashed)}
-                                {scanJob.current_file
-                                    ? ` · current: ${scanJob.current_file}`
-                                    : ""}
+                                {scanJob.phase_detail
+                                    ? ` · ${scanJob.phase_detail}`
+                                    : scanJob.current_file
+                                      ? ` · current: ${scanJob.current_file}`
+                                      : ""}
                                 {scanJob.error ? ` · ${scanJob.error}` : ""}
                             </div>
                         </div>

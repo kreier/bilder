@@ -152,6 +152,8 @@ export interface ScanJobStatus {
     files_processed: number;
     bytes_hashed: number;
     current_file: string | null;
+    phase?: string | null;
+    phase_detail?: string | null;
     started_at: string | null;
     completed_at: string | null;
     error: string | null;
@@ -321,7 +323,7 @@ export async function getUpdateStatus(refresh = false): Promise<UpdateStatus> {
     if (FORCE_WASM) {
         return {
             repo: "kreier/bilder",
-            current_version: "0.6.0",
+            current_version: "0.7.0",
             latest_version: null,
             latest_tag: null,
             release_name: null,
@@ -436,6 +438,8 @@ export async function getScanJobStatus(): Promise<ScanJobStatus> {
             files_processed: 0,
             bytes_hashed: 0,
             current_file: null,
+            phase: null,
+            phase_detail: null,
             started_at: null,
             completed_at: null,
             error: null,

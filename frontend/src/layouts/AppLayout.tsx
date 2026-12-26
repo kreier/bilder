@@ -7,6 +7,7 @@ export type SectionId =
     | "search"
     | "timeline"
     | "collections"
+    | "analysis"
     | "scans"
     | "database"
     | "diagnostics"
@@ -24,6 +25,7 @@ const primaryNavigation: NavItem[] = [
     { id: "search", label: "Search" },
     { id: "timeline", label: "Timeline" },
     { id: "collections", label: "Collections" },
+    { id: "analysis", label: "Analysis" },
 ];
 
 const informationNavigation: NavItem[] = [
@@ -298,6 +300,13 @@ function NavIcon({ id, active }: { id: SectionId; active: boolean }) {
                 <svg {...common}>
                     <rect x="3" y="5" width="14" height="14" rx="2" />
                     <path d="M7 3h12a2 2 0 0 1 2 2v12" />
+                </svg>
+            );
+        case "analysis":
+            return (
+                <svg {...common}>
+                    <path d="M12 3l2.2 5.8L20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-2.2L12 3z" />
+                    <path d="M19 3v4M17 5h4" />
                 </svg>
             );
         case "scans":

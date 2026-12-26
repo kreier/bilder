@@ -53,6 +53,13 @@ PHASE5_TABLES = (
     "photo_person",
 )
 
+PHASE6_TABLES = (
+    "photo_visual_signature",
+    "analysis_cluster",
+    "analysis_cluster_member",
+    "analysis_proposal",
+)
+
 VALID_PHOTO_STATUSES = frozenset({"active", "missing", "quarantined"})
 VALID_FILE_STATES = frozenset({"present", "missing", "excluded"})
 VALID_SCAN_RUN_STATUSES = frozenset(
@@ -70,6 +77,19 @@ VALID_PRESERVATION_OP_STATUSES = frozenset(
     {"recommended", "approved", "rejected", "executed", "verified", "failed", "cancelled"}
 )
 VALID_QUARANTINE_STATES = frozenset({"quarantined", "restored", "purged"})
+VALID_ANALYSIS_CLUSTER_TYPES = frozenset({"visual_similarity", "burst", "event"})
+VALID_ANALYSIS_PROPOSAL_TYPES = frozenset(
+    {
+        "visual_duplicate",
+        "metadata_date_from_filename",
+        "metadata_conflict_resolution",
+        "collection_suggestion",
+        "person_tag_suggestion",
+    }
+)
+VALID_ANALYSIS_PROPOSAL_STATUSES = frozenset(
+    {"pending", "accepted", "dismissed", "superseded"}
+)
 
 
 PHASE2_SCHEMA = """
@@ -388,6 +408,86 @@ CREATE TABLE IF NOT EXISTS photo_person (
     FOREIGN KEY (person_id) REFERENCES person(id) ON DELETE CASCADE
 );
 
+-- 21. PhotoVisualSignature (perceptual hashes & color signature — ADR 0005)
+CREATE TABLE IF NOT EXISTS photo_visual_signature (
+    photo_id            INTEGER PRIMARY KEY,
+    file_id             INTEGER NOT NULL,
+    file_version_id     INTEGER NOT NULL,
+    phash_64            TEXT NOT NULL,
+    dhash_64            TEXT NOT NULL,
+    ahash_64            TEXT NOT NULL,
+    color_hist_json     TEXT,
+    decoder             TEXT NOT NULL,
+    analyzer_version    TEXT NOT NULL,
+    computed_at         TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    FOREIGN KEY (photo_id) REFERENCES photo(id) ON DELETE RESTRICT,
+    FOREIGN KEY (file_id) REFERENCES file(id) ON DELETE RESTRICT,
+    FOREIGN KEY (file_version_id) REFERENCES file_version(id) ON DELETE RESTRICT
+);
+
+-- 22. AnalysisCluster (visual similarity, burst, and event clusters — ADR 0005)
+CREATE TABLE IF NOT EXISTS analysis_cluster (
+    id                      INTEGER PRIMARY KEY AUTOINCREMENT,
+    cluster_type            TEXT NOT NULL,
+    label                   TEXT NOT NULL,
+    summary                 TEXT,
+    representative_photo_id INTEGER,
+    avg_similarity          REAL,
+    started_at              TEXT,
+    ended_at                TEXT,
+    evidence_json           TEXT,
+    analyzer_version        TEXT NOT NULL,
+    created_at              TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    FOREIGN KEY (representative_photo_id) REFERENCES photo(id) ON DELETE SET NULL,
+    CHECK (cluster_type IN ('visual_similarity', 'burst', 'event'))
+);
+
+-- 23. AnalysisClusterMember (logical Photos belonging to a cluster — ADR 0005)
+CREATE TABLE IF NOT EXISTS analysis_cluster_member (
+    cluster_id          INTEGER NOT NULL,
+    photo_id            INTEGER NOT NULL,
+    distance            INTEGER,
+    similarity          REAL,
+
+    PRIMARY KEY (cluster_id, photo_id),
+    FOREIGN KEY (cluster_id) REFERENCES analysis_cluster(id) ON DELETE CASCADE,
+    FOREIGN KEY (photo_id) REFERENCES photo(id) ON DELETE RESTRICT
+);
+
+-- 24. AnalysisProposal (non-authoritative AI/probabilistic proposals — ADR 0005)
+CREATE TABLE IF NOT EXISTS analysis_proposal (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    proposal_type       TEXT NOT NULL,
+    status              TEXT NOT NULL DEFAULT 'pending',
+    dedupe_key          TEXT NOT NULL UNIQUE,
+    photo_id            INTEGER NOT NULL,
+    related_photo_id    INTEGER,
+    cluster_id          INTEGER,
+    confidence          REAL NOT NULL DEFAULT 0.5,
+    title               TEXT NOT NULL,
+    reason              TEXT NOT NULL,
+    payload_json        TEXT NOT NULL,
+    analyzer_version    TEXT NOT NULL,
+    created_at          TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    decided_at          TEXT,
+    decided_by          TEXT,
+
+    FOREIGN KEY (photo_id) REFERENCES photo(id) ON DELETE RESTRICT,
+    FOREIGN KEY (related_photo_id) REFERENCES photo(id) ON DELETE RESTRICT,
+    FOREIGN KEY (cluster_id) REFERENCES analysis_cluster(id) ON DELETE SET NULL,
+    CHECK (proposal_type IN (
+        'visual_duplicate',
+        'metadata_date_from_filename',
+        'metadata_conflict_resolution',
+        'collection_suggestion',
+        'person_tag_suggestion'
+    )),
+    CHECK (status IN ('pending', 'accepted', 'dismissed', 'superseded')),
+    CHECK (confidence >= 0.0 AND confidence <= 1.0)
+);
+
 -- Indexes for efficient Inspector, Scanner, Metadata, Preservation, and Search navigation
 CREATE INDEX IF NOT EXISTS idx_file_photo ON file(photo_id);
 CREATE INDEX IF NOT EXISTS idx_file_root ON file(scan_root_id);
@@ -414,6 +514,12 @@ CREATE INDEX IF NOT EXISTS idx_deleted_fp_sha256 ON deleted_content_fingerprint(
 CREATE INDEX IF NOT EXISTS idx_collection_photo_photo ON collection_photo(photo_id);
 CREATE INDEX IF NOT EXISTS idx_photo_tag_tag ON photo_tag(tag_id);
 CREATE INDEX IF NOT EXISTS idx_photo_person_person ON photo_person(person_id);
+CREATE INDEX IF NOT EXISTS idx_visual_sig_phash ON photo_visual_signature(phash_64);
+CREATE INDEX IF NOT EXISTS idx_analysis_cluster_type ON analysis_cluster(cluster_type);
+CREATE INDEX IF NOT EXISTS idx_analysis_cluster_member_photo ON analysis_cluster_member(photo_id);
+CREATE INDEX IF NOT EXISTS idx_analysis_proposal_status ON analysis_proposal(status);
+CREATE INDEX IF NOT EXISTS idx_analysis_proposal_type ON analysis_proposal(proposal_type);
+CREATE INDEX IF NOT EXISTS idx_analysis_proposal_photo ON analysis_proposal(photo_id);
 """
 
 
@@ -524,6 +630,29 @@ def has_phase5_schema(connection: sqlite3.Connection) -> bool:
     return all(
         table in existing
         for table in (*PHASE2_TABLES, *PHASE3_TABLES, *PHASE4_TABLES, *PHASE5_TABLES)
+    )
+
+
+def has_phase6_schema(connection: sqlite3.Connection) -> bool:
+    """Return True if all Phase 2–6 tables exist."""
+
+    rows = connection.execute(
+        """
+        SELECT name
+        FROM sqlite_master
+        WHERE type = 'table'
+        """
+    ).fetchall()
+    existing = {row["name"] for row in rows}
+    return all(
+        table in existing
+        for table in (
+            *PHASE2_TABLES,
+            *PHASE3_TABLES,
+            *PHASE4_TABLES,
+            *PHASE5_TABLES,
+            *PHASE6_TABLES,
+        )
     )
 
 

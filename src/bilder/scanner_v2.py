@@ -224,12 +224,15 @@ def _walk_deterministic(
     *,
     include_hidden: bool,
     follow_symlinks: bool,
+    cancel_event: threading.Event | None = None,
 ) -> list[tuple[str, Path]]:
     """Return regular files in deterministic sorted relative-path order."""
 
     discovered: list[tuple[str, Path]] = []
 
     for dirpath, dirnames, filenames in os.walk(root, followlinks=follow_symlinks):
+        if cancel_event is not None and cancel_event.is_set():
+            raise Phase2ScanCancelledError("Scan cancelled during discovery.")
         # Prune hidden/system directories and symlinks in deterministic order
         kept_dirs: list[str] = []
         for dname in sorted(dirnames):
@@ -435,7 +438,12 @@ def scan_catalog(
         )
         files_processed = 0
 
-        def emit_progress(current_file: str | None) -> None:
+        def emit_progress(
+            current_file: str | None,
+            *,
+            phase: str = "hashing",
+            phase_detail: str | None = None,
+        ) -> None:
             if progress_callback is not None:
                 progress_callback(
                     {
@@ -444,10 +452,16 @@ def scan_catalog(
                         "files_processed": files_processed,
                         "bytes_hashed": summary.bytes_hashed,
                         "current_file": current_file,
+                        "phase": phase,
+                        "phase_detail": phase_detail,
                     }
                 )
 
-        emit_progress(None)
+        emit_progress(
+            None,
+            phase="discovering",
+            phase_detail="Discovering files…",
+        )
 
         try:
             # Load existing tracked Files for this root (with latest version)
@@ -497,6 +511,7 @@ def scan_catalog(
                 root,
                 include_hidden=include_hidden,
                 follow_symlinks=follow_symlinks,
+                cancel_event=cancel_event,
             )
 
             seen_file_paths: set[str] = set()
@@ -725,6 +740,17 @@ def scan_catalog(
                     emit_progress(rel_path)
 
             # Pass 2: Move detection, Photo association, and Missing reconciliation
+            total_pending = len(pending_new_photos)
+            emit_progress(
+                None,
+                phase="finalizing",
+                phase_detail=(
+                    f"Finalizing catalogue… (0 / {total_pending:,})"
+                    if total_pending > 0
+                    else "Finalizing catalogue…"
+                ),
+            )
+
             disappeared_by_sha256: dict[str, list[dict[str, Any]]] = {}
             disappeared_files: list[dict[str, Any]] = []
             for rel_path, rec in existing_by_path.items():
@@ -736,7 +762,19 @@ def scan_catalog(
 
             claimed_moved_file_ids: set[int] = set()
 
-            for item in pending_new_photos:
+            for pending_idx, item in enumerate(pending_new_photos, start=1):
+                if cancel_event is not None and cancel_event.is_set():
+                    raise Phase2ScanCancelledError("Scan cancelled during finalization.")
+                if (
+                    pending_idx == 1
+                    or pending_idx == total_pending
+                    or pending_idx % 10 == 0
+                ):
+                    emit_progress(
+                        None,
+                        phase="finalizing",
+                        phase_detail=f"Finalizing catalogue… ({pending_idx:,} / {total_pending:,})",
+                    )
                 rel_path = item["rel_path"]
                 digest = item["sha256"]
                 size_bytes = item["size_bytes"]
@@ -866,6 +904,13 @@ def scan_catalog(
                 summary.discovered += 1
 
             # 3. Mark truly disappeared Files (and Photos with 0 present Files) missing
+            if cancel_event is not None and cancel_event.is_set():
+                raise Phase2ScanCancelledError("Scan cancelled during finalization.")
+            emit_progress(
+                None,
+                phase="finalizing",
+                phase_detail="Finalizing catalogue — reconciling missing files…",
+            )
             affected_photo_ids: set[int] = set()
             for rec in disappeared_files:
                 file_id = int(rec["id"])

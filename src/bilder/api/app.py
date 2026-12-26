@@ -27,6 +27,7 @@ from ..metadata import (
     clear_manual_metadata,
     set_manual_metadata,
 )
+from .analysis import create_analysis_router
 from .collections import create_collections_router
 from .inspector import create_inspector_router
 from .preservation import create_preservation_router
@@ -629,6 +630,12 @@ def create_app(
     application.include_router(
         create_collections_router(
             catalog_database_path=resolved_catalog_db,
+        )
+    )
+    application.include_router(
+        create_analysis_router(
+            catalog_database_path=resolved_catalog_db,
+            job_manager=jobs,
         )
     )
 

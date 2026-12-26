@@ -8,6 +8,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .analysis import AnalysisCancelledError, run_analysis
+from .catalog import connect_catalog, initialize_catalog
 from .database import connect
 from .scanner_v2 import Phase2ScanCancelledError, scan_catalog
 from .sources import (
@@ -81,9 +83,25 @@ class BackgroundJobManager:
             "files_processed": 0,
             "bytes_hashed": 0,
             "current_file": None,
+            "phase": None,
+            "phase_detail": None,
             "started_at": None,
             "completed_at": None,
             "error": None,
+        }
+
+        self._analysis_cancel = threading.Event()
+        self._analysis_state: dict[str, Any] = {
+            "status": "idle",
+            "phase": None,
+            "phase_detail": None,
+            "photos_processed": 0,
+            "total_photos": 0,
+            "current_photo": None,
+            "started_at": None,
+            "completed_at": None,
+            "error": None,
+            "result": None,
         }
 
     def _save_estimate_cache(
@@ -323,6 +341,8 @@ class BackgroundJobManager:
                 "files_processed": 0,
                 "bytes_hashed": 0,
                 "current_file": None,
+                "phase": "discovering",
+                "phase_detail": "Discovering files…",
                 "started_at": _utc_now(),
                 "completed_at": None,
                 "error": None,
@@ -335,6 +355,8 @@ class BackgroundJobManager:
                 self._scan_state["files_processed"] = progress["files_processed"]
                 self._scan_state["bytes_hashed"] = progress["bytes_hashed"]
                 self._scan_state["current_file"] = progress["current_file"]
+                self._scan_state["phase"] = progress.get("phase")
+                self._scan_state["phase_detail"] = progress.get("phase_detail")
 
         def worker() -> None:
             try:
@@ -350,17 +372,23 @@ class BackgroundJobManager:
                     self._scan_state["status"] = summary.status
                     self._scan_state["scan_session_id"] = summary.scan_run_id
                     self._scan_state["current_file"] = None
+                    self._scan_state["phase"] = None
+                    self._scan_state["phase_detail"] = None
                     self._scan_state["completed_at"] = _utc_now()
             except Phase2ScanCancelledError as exc:
                 with self._lock:
                     self._scan_state["status"] = "cancelled"
                     self._scan_state["current_file"] = None
+                    self._scan_state["phase"] = None
+                    self._scan_state["phase_detail"] = None
                     self._scan_state["completed_at"] = _utc_now()
                     self._scan_state["error"] = str(exc)
             except Exception as exc:
                 with self._lock:
                     self._scan_state["status"] = "failed"
                     self._scan_state["current_file"] = None
+                    self._scan_state["phase"] = None
+                    self._scan_state["phase_detail"] = None
                     self._scan_state["completed_at"] = _utc_now()
                     self._scan_state["error"] = str(exc)
 
@@ -377,3 +405,99 @@ class BackgroundJobManager:
             if self._scan_state["status"] == "running":
                 self._scan_cancel.set()
             return dict(self._scan_state)
+
+    # ------------------------------------------------------------------
+    # Phase 6 perceptual hashing, clustering & proposal generation job
+    # ------------------------------------------------------------------
+    def get_analysis_status(self) -> dict[str, Any]:
+        with self._lock:
+            return dict(self._analysis_state)
+
+    def start_analysis(
+        self,
+        *,
+        max_hamming: int = 10,
+        burst_window_seconds: int = 10,
+        event_window_hours: int = 3,
+        recompute_signatures: bool = False,
+    ) -> dict[str, Any]:
+        with self._lock:
+            if self._analysis_state["status"] == "running":
+                raise JobConflictError("An analysis job is already running.")
+
+            self._analysis_cancel = threading.Event()
+            cancel_event = self._analysis_cancel
+            self._analysis_state = {
+                "status": "running",
+                "phase": "fingerprinting",
+                "phase_detail": "Starting Phase 6 analysis…",
+                "photos_processed": 0,
+                "total_photos": 0,
+                "current_photo": None,
+                "started_at": _utc_now(),
+                "completed_at": None,
+                "error": None,
+                "result": None,
+            }
+            snapshot = dict(self._analysis_state)
+
+        def on_progress(progress: dict[str, Any]) -> None:
+            with self._lock:
+                self._analysis_state["phase"] = progress.get("phase")
+                self._analysis_state["phase_detail"] = progress.get("phase_detail")
+                self._analysis_state["photos_processed"] = progress.get("photos_processed", 0)
+                self._analysis_state["total_photos"] = progress.get("total_photos", 0)
+                self._analysis_state["current_photo"] = progress.get("current_photo")
+
+        def worker() -> None:
+            conn = connect_catalog(self.catalog_database_path)
+            try:
+                initialize_catalog(conn)
+                result = run_analysis(
+                    conn,
+                    max_hamming=max_hamming,
+                    burst_window_seconds=burst_window_seconds,
+                    event_window_hours=event_window_hours,
+                    recompute_signatures=recompute_signatures,
+                    progress_callback=on_progress,
+                    cancel_event=cancel_event,
+                )
+                with self._lock:
+                    self._analysis_state["status"] = "completed"
+                    self._analysis_state["phase"] = None
+                    self._analysis_state["phase_detail"] = None
+                    self._analysis_state["current_photo"] = None
+                    self._analysis_state["completed_at"] = _utc_now()
+                    self._analysis_state["result"] = result
+            except AnalysisCancelledError as exc:
+                with self._lock:
+                    self._analysis_state["status"] = "cancelled"
+                    self._analysis_state["phase"] = None
+                    self._analysis_state["phase_detail"] = None
+                    self._analysis_state["current_photo"] = None
+                    self._analysis_state["completed_at"] = _utc_now()
+                    self._analysis_state["error"] = str(exc)
+            except Exception as exc:
+                with self._lock:
+                    self._analysis_state["status"] = "failed"
+                    self._analysis_state["phase"] = None
+                    self._analysis_state["phase_detail"] = None
+                    self._analysis_state["current_photo"] = None
+                    self._analysis_state["completed_at"] = _utc_now()
+                    self._analysis_state["error"] = str(exc)
+            finally:
+                conn.close()
+
+        thread = threading.Thread(
+            target=worker,
+            name="bilder-analysis-worker",
+            daemon=True,
+        )
+        thread.start()
+        return snapshot
+
+    def cancel_analysis(self) -> dict[str, Any]:
+        with self._lock:
+            if self._analysis_state["status"] == "running":
+                self._analysis_cancel.set()
+            return dict(self._analysis_state)

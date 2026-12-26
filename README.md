@@ -3,82 +3,56 @@
 ![GitHub License](https://img.shields.io/github/license/kreier/bilder)
 ![GitHub Release](https://img.shields.io/github/v/release/kreier/bilder)
 
-Bilder is a self-hosted photo archive and management system designed to organize, catalog, preserve, and manage a large personal photo collection.
-
-The long-term goal is to provide a single, searchable catalog of photographs while keeping the original files under the user's control on a NAS.
+Bilder is a self-hosted, preservation-first photo archive and management system designed to catalog, inspect, preserve, search, and analyze a large personal photo collection while keeping original files safely under your control on a NAS.
 
 ## Status
 
-**Early development — Stage 2B: Data Inspector**
+**All 6 planned roadmap phases implemented (`v0.7.0`) — active refinement & real-archive testing**
 
-The repository has transitioned from historical scripts to a modern, database-backed photo management architecture:
-- **Phase 1 (Completed):** Established initial groundwork, prototype SQLite schema, read-only scanner, and initial FastAPI / React dashboard.
-- **Phase 2A (Completed):** Formally froze the architectural principles and conceptual data model ([`docs/architecture.md`](docs/architecture.md) and [`docs/data-model.md`](docs/data-model.md)).
-- **Phase 2B (Current):** Developing the read-only **Data Inspector** to observe and validate the catalog model against synthetic test datasets before expanding scanner complexity ([`docs/phase-2b-inspector.md`](docs/phase-2b-inspector.md)).
-- **Phase 2C (Next):** Full deterministic filesystem scanner and catalog pipeline.
+Bilder has completed the full 6-phase architecture outlined in [`docs/current_plan.md`](docs/current_plan.md):
 
-The previous photo-analysis scripts have been moved to [`archive/`](archive/) for historical reference.
+- **Phase 1 — Foundation (`v0.1.0`):** Initial SQLite model, read-only scanner groundwork, FastAPI backend, and React web shell.
+- **Phase 2 — Deterministic Catalogue (`v0.2.0`–`v0.3.1`):**
+  - **2A:** Froze core identity principles and SQLite schema ([ADR 0001](docs/decisions/0001-phase-2-schema.md)).
+  - **2B:** Built the read-only **Data Inspector** (`#/database`) covering Photos, Files, FileVersions, Findings, Scan Roots, Scan Runs, Events, and Configuration.
+  - **2C:** Implemented the deterministic scanner (`scanner_v2.py`), folder size estimator, live UI background scanning with cancellation, and safe host-side Docker updates for Raspberry Pi 4.
+- **Phase 3 — Metadata & Provenance (`v0.4.0`):** Pure-Python EXIF, XMP (embedded + `.xmp` sidecar), GPS, and filesystem metadata extraction with immutable `MetadataObservation` provenance, deterministic reconciliation (`manual > xmp > exif > external > filesystem`), conflict flagging, and reversible manual overrides ([ADR 0002](docs/decisions/0002-phase-3-metadata.md)).
+- **Phase 4 — Preservation (`v0.5.0`):** Six-state NAS-first preservation classification (`preserved`, `new`, `missing`, `quarantined`, `restorable`, `deleted`), recommendation analyzer, strict approval-gated dry-run → SHA-256-verified execution, reversible quarantine inventory, duplicate keep-path swapping, and previously-deleted fingerprint memory ([ADR 0003](docs/decisions/0003-phase-4-preservation.md)).
+- **Phase 5 — Search, Timeline & Virtual Collections (`v0.6.0`):** Structured faceted search across all 8 dimensions (`date`, GPS `location`, `person`, `tag`/XMP keywords, `format`, `source`, `collection`, `state`), Year → Month chronological timeline, non-destructive virtual collections, tags, people, visual photo gallery/lightbox, and safe read-only preview streaming ([ADR 0004](docs/decisions/0004-phase-5-search-collections.md)).
+- **Phase 6 — Advanced Analysis & Proposals (`v0.7.0`):** Incremental 64-bit perceptual hashing (`pHash`, `dHash`, `aHash`, RGB histogram), visual similarity clustering, chronological burst & event clustering, on-demand "Find Visually Similar" discovery, and a non-authoritative reviewable proposals queue (`visual_duplicate`, `metadata_date_from_filename`, `metadata_conflict_resolution`, `collection_suggestion`, `person_tag_suggestion`) ([ADR 0005](docs/decisions/0005-phase-6-advanced-analysis.md)).
 
-## Goals
+Historical standalone folder-analysis scripts are preserved under [`archive/`](archive/).
 
-The Bilder system is intended to:
-
-- maintain a central catalog of photographs
-- keep the NAS as the canonical storage location for originals
-- preserve file history and provenance
-- identify exact duplicate files
-- identify visually similar photographs and different versions of the same photograph
-- collect and preserve metadata such as EXIF information
-- generate thumbnails for efficient browsing
-- provide a web-based interface
-- connect external photo sources such as Apple Photos/iCloud Photos and Google Drive
-- distinguish canonical files from copies held by external sources
-- provide safe, reversible workflows for potentially destructive operations
-- maintain enough information in the files and metadata to assist recovery if the database is lost
-
-## Planned architecture
-
-The planned system consists of several components:
+## Architecture
 
 ```text
                          ┌─────────────────┐
                          │     Browser     │
+                         │  React + Vite   │
                          └────────┬────────┘
-                                  │
-                               HTTP/API
-                                  │
+                                  │ HTTP / API (/bilder/api/*)
                          ┌────────▼────────┐
                          │  Bilder Server  │
-                         │  Raspberry Pi   │
+                         │  Raspberry Pi 4 │
+                         │  or Linux Host  │
                          ├─────────────────┤
                          │ FastAPI         │
-                         │ SQLite          │
-                         │ Workers         │
+                         │ SQLite Catalogue│
+                         │ Background Jobs │
                          └───────┬─────────┘
                                  │
                  ┌───────────────┼────────────────┐
                  │               │                │
-          ┌──────▼──────┐ ┌─────▼─────┐  ┌──────▼──────┐
-          │     NAS     │ │ Thumbnails│  │   Sources   │
-          │  Canonical  │ │           │  │   Catalog   │
-          │   Library   │ │           │  │             │
-          └─────────────┘ └───────────┘  └─────────────┘
-
-                         ┌─────────────────┐
-                         │   macOS Bridge  │
-                         └────────┬────────┘
-                                  │
-                              PhotoKit
-                                  │
-                         ┌────────▼────────┐
-                         │  Apple Photos   │
-                         │  / iCloud       │
-                         └─────────────────┘
+          ┌──────▼──────┐ ┌─────▼──────┐  ┌──────▼──────┐
+          │  NAS Archive│ │  Catalog   │  │   External  │
+          │  (Read-Only │ │  SQLite DB │  │   Sources   │
+          │   by Default│ │ catalog.db │  │ (SD/Cloud*) │
+          └─────────────┘ └────────────┘  └─────────────┘
 ```
 
-This architecture is a design target. Components are introduced incrementally rather than implemented all at once.
+*\*Planned future companion: macOS Bilder Bridge for Apple PhotoKit / iCloud Photos integration.*
 
-## Core identity model
+## Core identity & safety invariants
 
 Bilder strictly separates logical identity from physical filesystem files:
 
@@ -86,82 +60,85 @@ Bilder strictly separates logical identity from physical filesystem files:
 Photo 1 ────< File 1 ────< FileVersion
 ```
 
-- **Photo (`photo_id`):** The logical photograph. Independent of filenames, paths, or hashes. Alternate representations (RAW + JPEG), moved files, and physical copies share the same logical Photo.
-- **File (`file_id`):** A cataloged physical file at a specific tracked path. Moving or renaming a file preserves its File identity.
-- **FileVersion (`file_version_id`):** An observed byte state of a File, identified by its authoritative SHA-256 hash, size, and timestamp. In-place content changes produce a new FileVersion under the same File.
-- **Finding (`finding_id`):** An unclassified filesystem candidate object that has not yet been associated with a Photo or File.
-- **PhotoDerivation:** Directional provenance tracking for crops, substantial edits, and multi-parent composite photos.
+- **Photo (`photo_id`):** Logical photograph identity — never replaced by SHA-256 or perceptual hashes. Exact duplicates, RAW+JPEG companions, and moved files remain linked transparently.
+- **File (`file_id`):** Tracked physical file at a specific path within a `ScanRoot`. Moving/renaming preserves `file_id`.
+- **FileVersion (`file_version_id`):** Observed byte-level state with authoritative SHA-256, byte size, and mtime.
+- **Non-destructive by default:** Scanning, search, timeline, virtual collections, and Phase 6 analysis are read-only against your photo archive.
+- **Approval-gated preservation:** Storage changes follow `discover → compare → recommend → explicit user approval → dry-run → quarantine → SHA-256 verify → reversible restore`. No automatic permanent deletion.
+- **Authoritative catalogue:** Probabilistic and AI analysis can **propose** relationships, metadata fixes, albums, or person tags; nothing is promoted into canonical catalogue state without explicit human acceptance.
 
-## External sources
+## Quick start
 
-External locations such as:
+### Option 1: Self-hosted Docker (Raspberry Pi 4 / Linux + Traefik)
 
-- Apple Photos / iCloud Photos
-- Google Drive
-- phone backups
-- camera or SD cards
-- other filesystem locations
+Multi-architecture images (`linux/amd64`, `linux/arm64`) are published to GitHub Container Registry (`ghcr.io/kreier/bilder:latest`).
 
-are treated as sources containing copies or versions of photographs. The NAS remains the canonical archive. An external copy being identified as a duplicate does not automatically trigger deletion.
+1. Copy [`docker-compose.example.yml`](docker-compose.example.yml) and [`.env.example`](.env.example) to your server (e.g., `/srv/bilder/`).
+2. Configure `BILDER_HOST`, `DB_HOST_PATH`, and your read-only `PHOTOS_HOST_PATH` mount in `.env`.
+3. Start Bilder:
+   ```bash
+   docker compose up -d
+   ```
+4. *(Optional)* Enable safe one-click container updates from **System → Version & Updates** (without mounting `docker.sock` inside the container) by setting `BILDER_ENABLE_UPDATE_TRIGGER=true` in `.env` and scheduling [`scripts/update-docker.sh`](scripts/update-docker.sh) via host `cron`:
+   ```cron
+   * * * * * /srv/bilder/update-docker.sh --check-trigger --compose-dir /srv/bilder >> /srv/bilder/update.log 2>&1
+   ```
 
-## Safety & non-destructive operations
+### Option 2: Local development (two terminals)
 
-Bilder is designed around the principle that potentially destructive operations must be explicit, reviewable, and traceable:
+```bash
+# Setup Python virtual environment & install Bilder
+python3 -m venv .venv
+.venv/bin/pip install -e ".[dev]"
 
-```text
-discover ──> compare ──> recommend ──> user approval ──> quarantine ──> verify ──> optional permanent deletion
+# Terminal 1: FastAPI backend
+BILDER_DATABASE=/tmp/bilder-dev.db .venv/bin/uvicorn bilder.api.app:app --reload --host 127.0.0.1 --port 8010
+
+# Terminal 2: Vite React frontend
+npm --prefix frontend install
+VITE_DEV_API_TARGET=http://127.0.0.1:8010 npm --prefix frontend run dev -- --port 5173
 ```
 
-The scanner observes; it does not automatically move, rename, or delete files on disk.
+### CLI scanning & testing
 
-## Development roadmap
+```bash
+# Scan a directory directly into a Phase 2–6 SQLite catalogue
+.venv/bin/bilder scan /path/to/test-photos --database /tmp/catalog.db --source-name "Test Archive"
 
-Development follows the 6-stage roadmap defined in [`docs/current_plan.md`](docs/current_plan.md):
-
-```text
-Stage 1: Foundation / Initial groundwork (Completed)
-   ↓
-Stage 2: Deterministic Catalog (In progress)
-   ├── 2A: Architecture & Data Model Freeze (Completed)
-   ├── 2B: Data Inspector (Current)
-   └── 2C: Deterministic Scanner & Pipeline (Next)
-   ↓
-Stage 3: Metadata & Provenance
-   ↓
-Stage 4: Preservation & Storage Management
-   ↓
-Stage 5: Search & Collection Management
-   ↓
-Stage 6: Probabilistic & AI Analysis
+# Run automated test suite (safe: uses only synthetic fixtures and temporary directories)
+.venv/bin/pytest -v
 ```
 
 ## Documentation
 
-Key design specifications and decisions are maintained under `docs/`:
+Design specifications and Architecture Decision Records are maintained under `docs/`:
 
-- **Architecture:** [`docs/architecture.md`](docs/architecture.md) — Frozen core principles and invariants.
-- **Data Model:** [`docs/data-model.md`](docs/data-model.md) — Conceptual entity and relationship models.
-- **Current Roadmap:** [`docs/current_plan.md`](docs/current_plan.md) — Stage-by-stage development sequence.
-- **Data Inspector Specification:** [`docs/phase-2b-inspector.md`](docs/phase-2b-inspector.md) — Requirements and views for Stage 2B.
-- **Architecture Decisions:** [`docs/decisions/`](docs/decisions/) — ADRs, including [ADR 0001: Phase 2 SQLite Schema](docs/decisions/0001-phase-2-schema.md).
-- **Test Scenarios:** [`docs/test-scenarios.md`](docs/test-scenarios.md) — Synthetic test fixtures for validation.
-- **Agent Instructions:** [`AGENTS.md`](AGENTS.md) — Development rules for AI coding assistants.
+- **Architecture:** [`docs/architecture.md`](docs/architecture.md)
+- **Data Model:** [`docs/data-model.md`](docs/data-model.md)
+- **Roadmap:** [`docs/current_plan.md`](docs/current_plan.md)
+- **Data Inspector Spec:** [`docs/phase-2b-inspector.md`](docs/phase-2b-inspector.md)
+- **Architecture Decision Records (`docs/decisions/`):**
+  - [ADR 0001: Phase 2 Relational SQLite Schema](docs/decisions/0001-phase-2-schema.md)
+  - [ADR 0002: Phase 3 Metadata Observations, Provenance & Reconciliation](docs/decisions/0002-phase-3-metadata.md)
+  - [ADR 0003: Phase 4 Preservation Classification, Approval-Gated Operations & Quarantine](docs/decisions/0003-phase-4-preservation.md)
+  - [ADR 0004: Phase 5 Search, Chronological Timeline & Virtual Collections](docs/decisions/0004-phase-5-search-collections.md)
+  - [ADR 0005: Phase 6 Advanced Analysis — Perceptual Hashing, Clustering & Non-Authoritative Proposals](docs/decisions/0005-phase-6-advanced-analysis.md)
+- **Agent Guidelines:** [`AGENTS.md`](AGENTS.md)
+- **Changelog:** [`CHANGELOG.md`](CHANGELOG.md)
 
 ## Repository structure
 
 ```text
 bilder/
-├── archive/          # Historical scripts (v26.02 and earlier)
-├── docs/             # Active architecture, specifications, and ADRs
-│   └── decisions/    # Architecture Decision Records
-├── frontend/         # React / TypeScript / Vite web interface
-├── src/              # Python application package
-│   └── bilder/       # Scanner, SQLite catalog, and FastAPI server
-├── tests/            # Automated test suite
-├── pyproject.toml    # Python project configuration and dependencies
-├── AGENTS.md         # Guidelines for AI coding agents
-├── CHANGELOG.md      # Project version changelog
-├── LICENSE           # MIT License
+├── archive/          # Historical standalone scripts (v0.0.*)
+├── docs/             # Architecture, specs, roadmap, and ADRs 0001–0005
+├── frontend/         # React 19 / TypeScript / Vite web interface
+├── scripts/          # Host Docker updater and GHCR cleanup utilities
+├── src/bilder/       # Python catalogue, scanner, metadata, preservation, search & analysis
+├── tests/            # Synthetic fixture-based pytest suite
+├── Dockerfile        # Multi-stage non-root container (amd64 + arm64)
+├── pyproject.toml    # Python package configuration and dependencies
+├── CHANGELOG.md
 └── README.md
 ```
 
