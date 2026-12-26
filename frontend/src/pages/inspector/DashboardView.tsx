@@ -89,8 +89,7 @@ export function DashboardView({ dataset, onNavigate }: DashboardViewProps) {
                         >
                             Browse
                         </a>{" "}
-                        to scan your first photo folder into the Phase 2
-                        catalogue.
+                        to scan your first photo folder into the catalogue.
                     </div>
                 </div>
             )}
@@ -156,6 +155,24 @@ export function DashboardView({ dataset, onNavigate }: DashboardViewProps) {
                     sub={`${counts.metadata?.photos_with_metadata ?? 0} photo(s) reconciled`}
                     onClick={() => onNavigate("photos")}
                 />
+                {data.database_size_bytes !== null &&
+                    data.database_size_bytes !== undefined && (
+                        <MetricTile
+                            label="SQLite DB Size"
+                            value={`${Math.round(
+                                data.database_size_bytes / 1024,
+                            ).toLocaleString()} KB`}
+                            sub={
+                                data.database_size_bytes >= 1024 * 1024
+                                    ? `${(
+                                          data.database_size_bytes /
+                                          (1024 * 1024)
+                                      ).toFixed(2)} MB on disk`
+                                    : `${data.database_size_bytes.toLocaleString()} bytes on disk`
+                            }
+                            onClick={() => onNavigate("configuration")}
+                        />
+                    )}
             </div>
 
             <div
@@ -420,7 +437,7 @@ function MetricTile({
     onClick,
 }: {
     label: string;
-    value: number;
+    value: number | string;
     sub: string;
     onClick: () => void;
 }) {
@@ -447,7 +464,7 @@ function MetricTile({
                     margin: "4px 0",
                 }}
             >
-                {value.toLocaleString()}
+                {typeof value === "number" ? value.toLocaleString() : value}
             </div>
             <div style={{ fontSize: "12px", color: "#64748b" }}>{sub}</div>
         </button>

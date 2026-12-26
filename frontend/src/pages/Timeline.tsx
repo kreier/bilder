@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import {
     getCollections,
@@ -8,13 +8,15 @@ import {
     type SearchResponse,
     type TimelineResponse,
 } from "../api/collections";
+
+type TimelineYearBucket = TimelineResponse["years"][number];
 import { PhotoGallery } from "../components/PhotoGallery";
 import {
     buttonStyle,
     cardStyle,
     EmptyState,
     ErrorBanner,
-    StatusBadge,
+    inputStyle,
 } from "./inspector/shared";
 
 const MONTH_NAMES: Record<string, string> = {
@@ -33,6 +35,252 @@ const MONTH_NAMES: Record<string, string> = {
 };
 
 const PAGE_SIZE = 48;
+
+function YearColumnChart({
+    years,
+    selectedYear,
+    showUndated,
+    onSelectYear,
+}: {
+    years: TimelineYearBucket[];
+    selectedYear: string;
+    showUndated: boolean;
+    onSelectYear: (year: string) => void;
+}) {
+    const [hoveredYear, setHoveredYear] = useState<TimelineYearBucket | null>(
+        null,
+    );
+    const [useLogScale, setUseLogScale] = useState(false);
+
+    // Chronological order left -> right (oldest -> newest)
+    const chartYears = useMemo(() => [...years].reverse(), [years]);
+    const maxCount = useMemo(
+        () => Math.max(1, ...chartYears.map((y) => y.count)),
+        [chartYears],
+    );
+    const labelStep =
+        chartYears.length <= 18
+            ? 1
+            : chartYears.length <= 42
+              ? 2
+              : Math.ceil(chartYears.length / 20);
+
+    const activeInfo =
+        hoveredYear ??
+        (!showUndated && selectedYear
+            ? chartYears.find((y) => y.year === selectedYear) ?? null
+            : null);
+
+    const computeBarPercent = (count: number): number => {
+        if (count <= 0) return 0;
+        if (useLogScale) {
+            return (Math.log10(count + 1) / Math.log10(maxCount + 1)) * 100;
+        }
+        return (count / maxCount) * 100;
+    };
+
+    return (
+        <div
+            style={{
+                display: "flex",
+                flexDirection: "column",
+                gap: "10px",
+            }}
+        >
+            <div
+                style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    gap: "12px",
+                    flexWrap: "wrap",
+                    fontSize: "12.5px",
+                    color: "#475569",
+                }}
+            >
+                <div>
+                    <strong style={{ color: "#0f172a" }}>Photos by Year</strong>
+                    {activeInfo ? (
+                        <span style={{ marginLeft: "10px", color: "#1d4ed8", fontWeight: 600 }}>
+                            {activeInfo.year}: {activeInfo.count.toLocaleString()}{" "}
+                            photo{activeInfo.count === 1 ? "" : "s"}
+                        </span>
+                    ) : (
+                        <span style={{ marginLeft: "10px", color: "#64748b" }}>
+                            Click any column to filter ({chartYears[0]?.year}–
+                            {chartYears[chartYears.length - 1]?.year})
+                        </span>
+                    )}
+                </div>
+
+                <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+                    <span style={{ fontSize: "11.5px", color: "#94a3b8" }}>
+                        Peak: {maxCount.toLocaleString()}
+                    </span>
+                    <div
+                        role="group"
+                        aria-label="Chart Y-axis scale"
+                        style={{
+                            display: "inline-flex",
+                            border: "1px solid #cbd5e1",
+                            borderRadius: "6px",
+                            overflow: "hidden",
+                            fontSize: "11.5px",
+                        }}
+                    >
+                        <button
+                            type="button"
+                            onClick={() => setUseLogScale(false)}
+                            style={{
+                                border: "none",
+                                padding: "3px 8px",
+                                cursor: "pointer",
+                                fontWeight: !useLogScale ? 700 : 500,
+                                background: !useLogScale ? "#2563eb" : "#ffffff",
+                                color: !useLogScale ? "#ffffff" : "#475569",
+                            }}
+                        >
+                            Linear
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setUseLogScale(true)}
+                            style={{
+                                border: "none",
+                                borderLeft: "1px solid #cbd5e1",
+                                padding: "3px 8px",
+                                cursor: "pointer",
+                                fontWeight: useLogScale ? 700 : 500,
+                                background: useLogScale ? "#2563eb" : "#ffffff",
+                                color: useLogScale ? "#ffffff" : "#475569",
+                            }}
+                        >
+                            Log
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <div
+                style={{
+                    overflowX: "auto",
+                    paddingBottom: "4px",
+                }}
+            >
+                <div
+                    style={{
+                        display: "flex",
+                        alignItems: "flex-end",
+                        gap: chartYears.length > 24 ? "3px" : "6px",
+                        height: "136px",
+                        minWidth:
+                            chartYears.length > 20
+                                ? `${chartYears.length * 22}px`
+                                : "100%",
+                        padding: "8px 4px 0",
+                        borderBottom: "1px solid #e2e8f0",
+                    }}
+                >
+                    {chartYears.map((yb) => {
+                        const isSelected =
+                            !showUndated && selectedYear === yb.year;
+                        const isHovered = hoveredYear?.year === yb.year;
+                        const pct = computeBarPercent(yb.count);
+                        return (
+                            <button
+                                key={yb.year}
+                                type="button"
+                                title={`${yb.year}: ${yb.count.toLocaleString()} photo(s)`}
+                                aria-label={`Filter year ${yb.year} (${yb.count} photos)`}
+                                onClick={() => onSelectYear(yb.year)}
+                                onMouseEnter={() => setHoveredYear(yb)}
+                                onMouseLeave={() =>
+                                    setHoveredYear((prev) =>
+                                        prev?.year === yb.year ? null : prev,
+                                    )
+                                }
+                                style={{
+                                    flex: 1,
+                                    minWidth: "14px",
+                                    height: "100%",
+                                    border: "none",
+                                    padding: "0 1px",
+                                    margin: 0,
+                                    background: isHovered
+                                        ? "#f1f5f9"
+                                        : "transparent",
+                                    borderRadius: "4px 4px 0 0",
+                                    display: "flex",
+                                    flexDirection: "column",
+                                    justifyContent: "flex-end",
+                                    alignItems: "center",
+                                    cursor: "pointer",
+                                }}
+                            >
+                                <div
+                                    style={{
+                                        width: "100%",
+                                        maxWidth: "36px",
+                                        height: `${Math.max(4, pct)}%`,
+                                        minHeight: yb.count > 0 ? "4px" : "0px",
+                                        borderRadius: "4px 4px 0 0",
+                                        background: isSelected
+                                            ? "#2563eb"
+                                            : isHovered
+                                              ? "#3b82f6"
+                                              : "#93c5fd",
+                                        transition:
+                                            "height 160ms ease, background 120ms ease",
+                                    }}
+                                />
+                            </button>
+                        );
+                    })}
+                </div>
+
+                {/* X-axis year labels (labels every 2nd year when > 18 years) */}
+                <div
+                    style={{
+                        display: "flex",
+                        gap: chartYears.length > 24 ? "3px" : "6px",
+                        minWidth:
+                            chartYears.length > 20
+                                ? `${chartYears.length * 22}px`
+                                : "100%",
+                        padding: "5px 4px 0",
+                    }}
+                >
+                    {chartYears.map((yb, idx) => {
+                        const isSelected =
+                            !showUndated && selectedYear === yb.year;
+                        const showLabel =
+                            idx % labelStep === 0 ||
+                            idx === chartYears.length - 1;
+                        return (
+                            <div
+                                key={yb.year}
+                                style={{
+                                    flex: 1,
+                                    minWidth: "14px",
+                                    textAlign: "center",
+                                    fontSize: "10.5px",
+                                    fontFamily:
+                                        "ui-monospace, SFMono-Regular, Menlo, monospace",
+                                    fontWeight: isSelected ? 700 : 500,
+                                    color: isSelected ? "#1d4ed8" : "#64748b",
+                                    whiteSpace: "nowrap",
+                                    overflow: "visible",
+                                }}
+                            >
+                                {showLabel ? yb.year : ""}
+                            </div>
+                        );
+                    })}
+                </div>
+            </div>
+        </div>
+    );
+}
 
 function Timeline() {
     const [timeline, setTimeline] = useState<TimelineResponse | null>(null);
@@ -106,15 +354,19 @@ function Timeline() {
 
     const activeYearBucket = timeline?.years.find((y) => y.year === selectedYear);
 
+    const handleSelectYear = (year: string) => {
+        setSelectedYear(year);
+        setSelectedMonth("");
+        setShowUndated(false);
+        setOffset(0);
+    };
+
     return (
         <section>
             <div style={{ marginBottom: "22px" }}>
-                <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                    <h1 style={{ margin: 0, fontSize: "32px", lineHeight: 1.2 }}>
-                        Timeline
-                    </h1>
-                    <StatusBadge value="classified" label="Stage 5" />
-                </div>
+                <h1 style={{ margin: 0, fontSize: "32px", lineHeight: 1.2 }}>
+                    Timeline
+                </h1>
                 <p style={{ marginTop: "8px", color: "#64748b", fontSize: "14.5px" }}>
                     Chronological browsing powered by reconciled EXIF, XMP,
                     manual, and filesystem capture dates.
@@ -133,15 +385,45 @@ function Timeline() {
                     <div
                         style={{
                             ...cardStyle,
-                            padding: "14px 16px",
+                            padding: "16px 18px",
                             display: "flex",
                             flexDirection: "column",
-                            gap: "12px",
+                            gap: "14px",
                         }}
                     >
-                        <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center" }}>
-                            <span style={{ fontSize: "12px", fontWeight: 700, color: "#64748b", textTransform: "uppercase", marginRight: "4px" }}>
-                                Year
+                        {timeline.years.length > 0 && (
+                            <YearColumnChart
+                                years={timeline.years}
+                                selectedYear={selectedYear}
+                                showUndated={showUndated}
+                                onSelectYear={handleSelectYear}
+                            />
+                        )}
+
+                        <div
+                            style={{
+                                display: "flex",
+                                gap: "8px",
+                                flexWrap: "wrap",
+                                alignItems: "center",
+                                paddingTop:
+                                    timeline.years.length > 0 ? "10px" : "0",
+                                borderTop:
+                                    timeline.years.length > 0
+                                        ? "1px solid #f1f5f9"
+                                        : "none",
+                            }}
+                        >
+                            <span
+                                style={{
+                                    fontSize: "12px",
+                                    fontWeight: 700,
+                                    color: "#64748b",
+                                    textTransform: "uppercase",
+                                    marginRight: "4px",
+                                }}
+                            >
+                                Filter
                             </span>
                             <button
                                 type="button"
@@ -159,25 +441,36 @@ function Timeline() {
                             >
                                 All ({timeline.total_photos.toLocaleString()})
                             </button>
-                            {timeline.years.map((yb) => (
-                                <button
-                                    key={yb.year}
-                                    type="button"
-                                    className={
-                                        !showUndated && selectedYear === yb.year
-                                            ? "bilder-inspector-tab is-active"
-                                            : "bilder-inspector-tab"
-                                    }
-                                    onClick={() => {
-                                        setSelectedYear(yb.year);
-                                        setSelectedMonth("");
-                                        setShowUndated(false);
-                                        setOffset(0);
+
+                            {timeline.years.length > 0 && (
+                                <select
+                                    aria-label="Jump to year"
+                                    value={showUndated ? "" : selectedYear}
+                                    onChange={(e) => {
+                                        if (!e.target.value) {
+                                            setSelectedYear("");
+                                            setSelectedMonth("");
+                                            setShowUndated(false);
+                                            setOffset(0);
+                                        } else {
+                                            handleSelectYear(e.target.value);
+                                        }
+                                    }}
+                                    style={{
+                                        ...inputStyle,
+                                        padding: "5px 10px",
+                                        fontSize: "13px",
                                     }}
                                 >
-                                    {yb.year} ({yb.count.toLocaleString()})
-                                </button>
-                            ))}
+                                    <option value="">All years…</option>
+                                    {timeline.years.map((yb) => (
+                                        <option key={yb.year} value={yb.year}>
+                                            {yb.year} ({yb.count.toLocaleString()})
+                                        </option>
+                                    ))}
+                                </select>
+                            )}
+
                             {timeline.undated_count > 0 && (
                                 <button
                                     type="button"
@@ -199,8 +492,25 @@ function Timeline() {
                         </div>
 
                         {activeYearBucket && !showUndated && (
-                            <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center", paddingTop: "8px", borderTop: "1px solid #f1f5f9" }}>
-                                <span style={{ fontSize: "12px", fontWeight: 700, color: "#64748b", textTransform: "uppercase", marginRight: "4px" }}>
+                            <div
+                                style={{
+                                    display: "flex",
+                                    gap: "6px",
+                                    flexWrap: "wrap",
+                                    alignItems: "center",
+                                    paddingTop: "8px",
+                                    borderTop: "1px solid #f1f5f9",
+                                }}
+                            >
+                                <span
+                                    style={{
+                                        fontSize: "12px",
+                                        fontWeight: 700,
+                                        color: "#64748b",
+                                        textTransform: "uppercase",
+                                        marginRight: "4px",
+                                    }}
+                                >
                                     Month
                                 </span>
                                 <button

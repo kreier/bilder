@@ -311,7 +311,6 @@ function Preservation() {
                         <h1 style={{ margin: 0, fontSize: "32px", lineHeight: 1.2 }}>
                             Preservation
                         </h1>
-                        <StatusBadge value="classified" label="Stage 4" />
                         <StatusBadge value="active" label="Approval-Gated" />
                     </div>
                     <p style={{ marginTop: "8px", color: "#64748b", fontSize: "14.5px" }}>

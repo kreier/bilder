@@ -90,7 +90,7 @@ export function ConfigurationView({
                             {systemInfo.database}
                         </dd>
 
-                        <dt style={{ color: "#64748b" }}>Phase 2 Catalogue DB</dt>
+                        <dt style={{ color: "#64748b" }}>Catalogue DB</dt>
                         <dd style={{ margin: 0, ...monoStyle }}>
                             {systemInfo.catalog_database ?? "Not configured (using built-in synthetic validation fixture)"}
                         </dd>

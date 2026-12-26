@@ -80,8 +80,14 @@ function guardWasm(): void {
     }
 }
 
-export function getPhotoPreviewUrl(photoId: number): string {
-    return `${API_BASE_URL}/api/photos/${photoId}/preview`;
+export function getPhotoPreviewUrl(
+    photoId: number,
+    size: "thumb" | "medium" | "full" = "thumb",
+): string {
+    if (size === "full") {
+        return `${API_BASE_URL}/api/photos/${photoId}/preview`;
+    }
+    return `${API_BASE_URL}/api/photos/${photoId}/preview?size=${size}`;
 }
 
 export async function searchCatalogue(params: {
@@ -214,4 +220,28 @@ export async function removePhotoPerson(photoId: number, name: string): Promise<
         `/api/photos/${photoId}/people/${encodeURIComponent(name)}`,
         { method: "DELETE" },
     );
+}
+
+export async function bulkAddTag(
+    photoIds: number[],
+    name: string,
+): Promise<{ name: string; added_count: number }> {
+    guardWasm();
+    return apiRequest("/api/photos/bulk/tags", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ photo_ids: photoIds, name }),
+    });
+}
+
+export async function bulkAddPerson(
+    photoIds: number[],
+    name: string,
+): Promise<{ name: string; added_count: number }> {
+    guardWasm();
+    return apiRequest("/api/photos/bulk/people", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ photo_ids: photoIds, name }),
+    });
 }

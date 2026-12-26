@@ -787,6 +787,7 @@ def create_photo(
     status: str = "active",
     created_at: str | None = None,
     updated_at: str | None = None,
+    commit: bool = True,
 ) -> int:
     """Create a logical Photo record and return its opaque ID."""
 
@@ -803,7 +804,8 @@ def create_photo(
         """,
         (status, created, updated),
     )
-    connection.commit()
+    if commit:
+        connection.commit()
     return int(cursor.lastrowid)
 
 
@@ -813,6 +815,7 @@ def update_photo_status(
     status: str,
     *,
     updated_at: str | None = None,
+    commit: bool = True,
 ) -> None:
     """Update a Photo's lifecycle status without deleting history."""
 
@@ -828,7 +831,8 @@ def update_photo_status(
         """,
         (status, updated_at or utc_now(), photo_id),
     )
-    connection.commit()
+    if commit:
+        connection.commit()
 
 
 def create_file(
@@ -841,6 +845,7 @@ def create_file(
     state: str = "present",
     created_at: str | None = None,
     updated_at: str | None = None,
+    commit: bool = True,
 ) -> int:
     """Create a tracked physical File record linked to a logical Photo."""
 
@@ -875,7 +880,8 @@ def create_file(
             updated,
         ),
     )
-    connection.commit()
+    if commit:
+        connection.commit()
     return int(cursor.lastrowid)
 
 
@@ -885,6 +891,7 @@ def update_file_state(
     state: str,
     *,
     updated_at: str | None = None,
+    commit: bool = True,
 ) -> None:
     """Update a File's physical presence state."""
 
@@ -900,7 +907,8 @@ def update_file_state(
         """,
         (state, updated_at or utc_now(), file_id),
     )
-    connection.commit()
+    if commit:
+        connection.commit()
 
 
 def move_file(
@@ -910,6 +918,7 @@ def move_file(
     new_rel_path: str,
     new_filename: str | None = None,
     updated_at: str | None = None,
+    commit: bool = True,
 ) -> None:
     """Update a File's tracked path/filename while preserving its stable file_id."""
 
@@ -926,7 +935,8 @@ def move_file(
         """,
         (normalized_rel, resolved_filename, updated_at or utc_now(), file_id),
     )
-    connection.commit()
+    if commit:
+        connection.commit()
 
 
 def create_file_version(
@@ -937,6 +947,7 @@ def create_file_version(
     size_bytes: int,
     filesystem_mtime: str,
     observed_at: str | None = None,
+    commit: bool = True,
 ) -> int:
     """Record an observed byte-level FileVersion for a File."""
 
@@ -962,7 +973,8 @@ def create_file_version(
             observed_at or utc_now(),
         ),
     )
-    connection.commit()
+    if commit:
+        connection.commit()
     return int(cursor.lastrowid)
 
 
@@ -1015,6 +1027,7 @@ def create_finding(
     classified_file_id: int | None = None,
     evidence: dict[str, Any] | None = None,
     discovered_at: str | None = None,
+    commit: bool = True,
 ) -> int:
     """Record an unclassified or candidate filesystem object."""
 
@@ -1051,7 +1064,8 @@ def create_finding(
             discovered_at or utc_now(),
         ),
     )
-    connection.commit()
+    if commit:
+        connection.commit()
     return int(cursor.lastrowid)
 
 
@@ -1094,6 +1108,7 @@ def record_scan_event(
     rel_path: str | None = None,
     occurred_at: str | None = None,
     details: dict[str, Any] | None = None,
+    commit: bool = True,
 ) -> int:
     """Append an immutable audit event to scan_event."""
 
@@ -1120,7 +1135,8 @@ def record_scan_event(
             _serialize_optional_json(details),
         ),
     )
-    connection.commit()
+    if commit:
+        connection.commit()
     return int(cursor.lastrowid)
 
 

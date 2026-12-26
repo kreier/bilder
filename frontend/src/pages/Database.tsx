@@ -130,7 +130,7 @@ function Database() {
                 setMetaError(
                     err instanceof Error
                         ? err.message
-                        : "Could not initialize the Phase 2B Data Inspector.",
+                        : "Could not initialize the Data Inspector.",
                 );
             });
         return () => {
@@ -288,7 +288,6 @@ function Database() {
                         >
                             Database
                         </h1>
-                        <StatusBadge value="classified" label="Phase 2B Inspector" />
                         <StatusBadge value="active" label="Read-Only" />
                     </div>
                     <p
@@ -373,7 +372,7 @@ function Database() {
                             <div>
                                 <strong>Synthetic Test Fixture (Demo):</strong>{" "}
                                 {activeDatasetMeta?.description} Switch back to{" "}
-                                <strong>Live Phase 2 Catalogue</strong> above to
+                                <strong>Live Catalogue</strong> above to
                                 inspect your real scans.
                             </div>
                         </div>
@@ -391,6 +390,30 @@ function Database() {
                             <code style={monoStyle}>
                                 {activeDatasetMeta.path}
                             </code>
+                            {activeDatasetMeta.size_bytes !== null &&
+                                activeDatasetMeta.size_bytes !== undefined && (
+                                    <span
+                                        style={{
+                                            marginLeft: "10px",
+                                            fontWeight: 600,
+                                            color: "#334155",
+                                        }}
+                                    >
+                                        ·{" "}
+                                        {(
+                                            activeDatasetMeta.size_bytes / 1024
+                                        ).toLocaleString(undefined, {
+                                            maximumFractionDigits: 1,
+                                        })}{" "}
+                                        KB
+                                        {activeDatasetMeta.size_bytes >=
+                                            1024 * 1024 &&
+                                            ` (${(
+                                                activeDatasetMeta.size_bytes /
+                                                (1024 * 1024)
+                                            ).toFixed(2)} MB)`}
+                                    </span>
+                                )}
                         </div>
                     )}
 
@@ -433,7 +456,7 @@ function Database() {
 
             {!meta && !metaError && (
                 <p style={{ color: "#64748b" }}>
-                    Initializing Phase 2B Data Inspector…
+                    Initializing Data Inspector…
                 </p>
             )}
         </section>

@@ -883,16 +883,243 @@ def remove_photo_person(
     return {"photo_id": photo_id, "name": person_name.strip(), "removed": removed}
 
 
+def bulk_add_tag(
+    connection: sqlite3.Connection,
+    photo_ids: list[int],
+    tag_name: str,
+) -> dict[str, Any]:
+    cleaned = tag_name.strip()
+    if not cleaned:
+        raise CollectionValidationError("Tag name cannot be empty.")
+    if not photo_ids:
+        return {"name": cleaned, "added_count": 0}
+
+    initialize_catalog(connection)
+    row = connection.execute(
+        "SELECT id, name FROM tag WHERE LOWER(name) = LOWER(?)", (cleaned,)
+    ).fetchone()
+    now = utc_now()
+    if row is None:
+        cur = connection.execute(
+            "INSERT INTO tag (name, created_at) VALUES (?, ?)", (cleaned, now)
+        )
+        tag_id = int(cur.lastrowid)
+        stored_name = cleaned
+    else:
+        tag_id = int(row["id"])
+        stored_name = str(row["name"])
+
+    added = 0
+    for pid in sorted(set(photo_ids)):
+        if connection.execute("SELECT id FROM photo WHERE id = ?", (pid,)).fetchone() is None:
+            raise CollectionNotFoundError(f"Photo #{pid} not found.")
+        cur = connection.execute(
+            "INSERT OR IGNORE INTO photo_tag (photo_id, tag_id, source, added_at) VALUES (?, ?, 'manual', ?)",
+            (pid, tag_id, now),
+        )
+        added += int(cur.rowcount)
+    connection.commit()
+    return {"tag_id": tag_id, "name": stored_name, "added_count": added}
+
+
+def bulk_add_person(
+    connection: sqlite3.Connection,
+    photo_ids: list[int],
+    person_name: str,
+) -> dict[str, Any]:
+    cleaned = person_name.strip()
+    if not cleaned:
+        raise CollectionValidationError("Person name cannot be empty.")
+    if not photo_ids:
+        return {"name": cleaned, "added_count": 0}
+
+    initialize_catalog(connection)
+    row = connection.execute(
+        "SELECT id, name FROM person WHERE LOWER(name) = LOWER(?)", (cleaned,)
+    ).fetchone()
+    now = utc_now()
+    if row is None:
+        cur = connection.execute(
+            "INSERT INTO person (name, created_at) VALUES (?, ?)", (cleaned, now)
+        )
+        person_id = int(cur.lastrowid)
+        stored_name = cleaned
+    else:
+        person_id = int(row["id"])
+        stored_name = str(row["name"])
+
+    added = 0
+    for pid in sorted(set(photo_ids)):
+        if connection.execute("SELECT id FROM photo WHERE id = ?", (pid,)).fetchone() is None:
+            raise CollectionNotFoundError(f"Photo #{pid} not found.")
+        cur = connection.execute(
+            "INSERT OR IGNORE INTO photo_person (photo_id, person_id, source, added_at) VALUES (?, ?, 'manual', ?)",
+            (pid, person_id, now),
+        )
+        added += int(cur.rowcount)
+    connection.commit()
+    return {"person_id": person_id, "name": stored_name, "added_count": added}
+
+
+def export_curation_snapshot(
+    connection: sqlite3.Connection,
+    *,
+    bilder_version: str,
+) -> dict[str, Any]:
+    """Export all user-curated data (collections, tags, people, manual overrides, proposal decisions)."""
+
+    initialize_catalog(connection)
+
+    # Helper lookup: primary rel_path & latest sha256 per photo_id for rebuild recovery
+    photo_refs: dict[int, dict[str, Any]] = {}
+    for r in connection.execute(
+        """
+        SELECT
+            f.photo_id,
+            f.rel_path,
+            fv.sha256
+        FROM file f
+        LEFT JOIN file_version fv ON fv.id = (
+            SELECT MAX(fv2.id) FROM file_version fv2 WHERE fv2.file_id = f.id
+        )
+        ORDER BY CASE WHEN f.state = 'present' THEN 0 ELSE 1 END, f.id ASC
+        """
+    ).fetchall():
+        pid = int(r["photo_id"])
+        if pid not in photo_refs:
+            photo_refs[pid] = {
+                "photo_id": pid,
+                "rel_path": r["rel_path"],
+                "sha256": r["sha256"],
+            }
+
+    def _ref(pid: int) -> dict[str, Any]:
+        return photo_refs.get(pid, {"photo_id": pid, "rel_path": None, "sha256": None})
+
+    collections_out: list[dict[str, Any]] = []
+    for c in connection.execute(
+        "SELECT id, name, description, created_at, updated_at FROM collection ORDER BY name ASC"
+    ).fetchall():
+        cid = int(c["id"])
+        members = [
+            {**_ref(int(m["photo_id"])), "added_at": m["added_at"]}
+            for m in connection.execute(
+                "SELECT photo_id, added_at FROM collection_photo WHERE collection_id = ? ORDER BY photo_id ASC",
+                (cid,),
+            ).fetchall()
+        ]
+        collections_out.append(
+            {
+                "name": c["name"],
+                "description": c["description"],
+                "created_at": c["created_at"],
+                "updated_at": c["updated_at"],
+                "photos": members,
+            }
+        )
+
+    manual_tags = [
+        {
+            **_ref(int(r["photo_id"])),
+            "tag": r["name"],
+            "source": r["source"],
+            "added_at": r["added_at"],
+        }
+        for r in connection.execute(
+            """
+            SELECT pt.photo_id, t.name, pt.source, pt.added_at
+            FROM photo_tag pt
+            JOIN tag t ON t.id = pt.tag_id
+            ORDER BY pt.photo_id ASC, t.name ASC
+            """
+        ).fetchall()
+    ]
+
+    people_links = [
+        {
+            **_ref(int(r["photo_id"])),
+            "person": r["name"],
+            "source": r["source"],
+            "added_at": r["added_at"],
+        }
+        for r in connection.execute(
+            """
+            SELECT pp.photo_id, p.name, pp.source, pp.added_at
+            FROM photo_person pp
+            JOIN person p ON p.id = pp.person_id
+            ORDER BY pp.photo_id ASC, p.name ASC
+            """
+        ).fetchall()
+    ]
+
+    manual_overrides = [
+        {
+            **_ref(int(r["photo_id"])),
+            "field_name": r["field_name"],
+            "value_text": r["value_text"],
+            "observed_at": r["observed_at"],
+            "evidence_json": r["evidence_json"],
+        }
+        for r in connection.execute(
+            """
+            SELECT photo_id, field_name, value_text, observed_at, evidence_json
+            FROM metadata_observation
+            WHERE source_type = 'manual'
+              AND superseded_at IS NULL
+            ORDER BY photo_id ASC, field_name ASC
+            """
+        ).fetchall()
+    ]
+
+    proposal_decisions = [
+        {
+            "dedupe_key": r["dedupe_key"],
+            "proposal_type": r["proposal_type"],
+            "status": r["status"],
+            "photo_id": int(r["photo_id"]),
+            "related_photo_id": r["related_photo_id"],
+            "decided_at": r["decided_at"],
+            "decided_by": r["decided_by"],
+        }
+        for r in connection.execute(
+            """
+            SELECT dedupe_key, proposal_type, status, photo_id, related_photo_id, decided_at, decided_by
+            FROM analysis_proposal
+            WHERE status IN ('accepted', 'dismissed')
+            ORDER BY id ASC
+            """
+        ).fetchall()
+    ]
+
+    return {
+        "schema_version": 1,
+        "bilder_version": bilder_version,
+        "exported_at": utc_now(),
+        "counts": {
+            "collections": len(collections_out),
+            "manual_tags": len(manual_tags),
+            "people_links": len(people_links),
+            "manual_metadata_overrides": len(manual_overrides),
+            "proposal_decisions": len(proposal_decisions),
+        },
+        "collections": collections_out,
+        "manual_tags": manual_tags,
+        "people": people_links,
+        "manual_metadata_overrides": manual_overrides,
+        "proposal_decisions": proposal_decisions,
+    }
+
+
 # ---------------------------------------------------------------------------
 # 5. Safe Read-Only Image Preview Resolver
 # ---------------------------------------------------------------------------
 
 
-def resolve_photo_preview_file(
+def resolve_photo_preview_target(
     connection: sqlite3.Connection,
     photo_id: int,
-) -> tuple[Path, str]:
-    """Return a validated, read-only browser-renderable (Path, media_type) for a Photo."""
+) -> tuple[Path, str, int | None]:
+    """Return a validated, read-only (Path, media_type, file_version_id) for a Photo."""
 
     initialize_catalog(connection)
     photo = connection.execute(
@@ -903,7 +1130,15 @@ def resolve_photo_preview_file(
 
     rows = connection.execute(
         """
-        SELECT f.rel_path, f.filename, r.path AS root_path
+        SELECT
+            f.rel_path,
+            f.filename,
+            r.path AS root_path,
+            (
+                SELECT MAX(fv.id)
+                FROM file_version fv
+                WHERE fv.file_id = f.id
+            ) AS file_version_id
         FROM file f
         JOIN scan_root r ON r.id = f.scan_root_id
         LEFT JOIN scan_root_role rr ON rr.scan_root_id = r.id
@@ -927,8 +1162,23 @@ def resolve_photo_preview_file(
         root_resolved = Path(str(row["root_path"])).resolve()
         candidate = (root_resolved / str(row["rel_path"])).resolve()
         if candidate.is_relative_to(root_resolved) and candidate.is_file():
-            return candidate, media_type
+            fv_id = (
+                int(row["file_version_id"])
+                if row["file_version_id"] is not None
+                else None
+            )
+            return candidate, media_type, fv_id
 
     raise PreviewUnsupportedError(
         f"Photo #{photo_id} has no browser-renderable preview file (e.g. RAW-only or offline)."
     )
+
+
+def resolve_photo_preview_file(
+    connection: sqlite3.Connection,
+    photo_id: int,
+) -> tuple[Path, str]:
+    """Return a validated, read-only browser-renderable (Path, media_type) for a Photo."""
+
+    candidate, media_type, _ = resolve_photo_preview_target(connection, photo_id)
+    return candidate, media_type

@@ -4,20 +4,25 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
+import tempfile
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+from starlette.background import BackgroundTask
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from .. import __version__
 from ..catalog import catalog_counts, connect_catalog, initialize_catalog
+from ..collections import export_curation_snapshot
 from ..database import connect, initialize_database
 from ..inspector import is_phase2_database
 from ..jobs import BackgroundJobManager, JobConflictError
@@ -39,6 +44,7 @@ from ..sources import (
     SourceStatus,
     load_source_from_env,
 )
+from ..thumbnails import clear_thumbnail_cache, get_thumbnail_cache_stats
 from ..updater import (
     UpdateAlreadyPendingError,
     UpdateManager,
@@ -627,9 +633,17 @@ def create_app(
             source_root_path=source_root_str,
         )
     )
+    resolved_thumb_env = os.environ.get("BILDER_THUMBNAIL_DIR")
+    resolved_thumbnail_dir = (
+        Path(resolved_thumb_env).expanduser()
+        if resolved_thumb_env
+        else resolved_catalog_db.parent / "thumbnails"
+    )
+
     application.include_router(
         create_collections_router(
             catalog_database_path=resolved_catalog_db,
+            thumbnail_cache_dir=resolved_thumbnail_dir,
         )
     )
     application.include_router(
@@ -644,17 +658,79 @@ def create_app(
         """Return sanitized runtime and configuration metadata."""
 
         status = last_source_status["value"] or connector.describe()
+        catalog_size = (
+            resolved_catalog_db.stat().st_size
+            if resolved_catalog_db.is_file()
+            else None
+        )
         return {
             "application": "bilder",
             "version": __version__,
             "database": str(resolved_catalog_db),
             "catalog_database": str(resolved_catalog_db),
+            "catalog_database_size_bytes": catalog_size,
+            "thumbnail_cache": get_thumbnail_cache_stats(resolved_thumbnail_dir),
             "base_path": effective_base_path or "/",
             "static_ui_enabled": resolved_static_dir is not None,
             "running_in_docker": updater.in_docker,
             "update_trigger_enabled": updater.trigger_enabled,
             "source": status.to_dict(),
         }
+
+    @application.get("/api/system/backup/database")
+    def download_database_backup() -> FileResponse:
+        """Create an online crash-safe SQLite backup snapshot and stream it for download."""
+
+        src_conn = connect_catalog(resolved_catalog_db)
+        tmp_fd, tmp_name = tempfile.mkstemp(prefix="bilder-backup-", suffix=".db")
+        os.close(tmp_fd)
+        tmp_path = Path(tmp_name)
+        try:
+            initialize_catalog(src_conn)
+            dst_conn = sqlite3.connect(tmp_path)
+            try:
+                src_conn.backup(dst_conn)
+            finally:
+                dst_conn.close()
+        except Exception as exc:
+            tmp_path.unlink(missing_ok=True)
+            raise HTTPException(
+                status_code=500, detail=f"Could not create SQLite backup: {exc}"
+            ) from exc
+        finally:
+            src_conn.close()
+
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        return FileResponse(
+            tmp_path,
+            media_type="application/x-sqlite3",
+            filename=f"bilder-catalog-{stamp}.db",
+            background=BackgroundTask(tmp_path.unlink, missing_ok=True),
+        )
+
+    @application.get("/api/system/export/curation")
+    def export_curation() -> JSONResponse:
+        """Export portable JSON snapshot of virtual collections, tags, people, and manual overrides."""
+
+        conn = connect_catalog(resolved_catalog_db)
+        try:
+            payload = export_curation_snapshot(conn, bilder_version=__version__)
+        finally:
+            conn.close()
+
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        return JSONResponse(
+            content=payload,
+            headers={
+                "Content-Disposition": f'attachment; filename="bilder-curation-{stamp}.json"'
+            },
+        )
+
+    @application.post("/api/system/thumbnails/clear")
+    def clear_thumbnails() -> dict[str, Any]:
+        """Clear generated cached thumbnails (they regenerate lazily on demand)."""
+
+        return clear_thumbnail_cache(resolved_thumbnail_dir)
 
     @application.get("/api/system/update")
     def system_update_status(

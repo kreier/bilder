@@ -325,3 +325,148 @@ def test_scanner_emits_finalizing_phase_and_honors_cancel_in_pass2(tmp_path):
     except Phase2ScanCancelledError:
         cancelled = True
     assert cancelled is True
+
+
+def test_multi_index_hashing_matches_bruteforce_and_backup_export_db_size_bulk_apis(tmp_path):
+    import sqlite3
+    from bilder.analysis import _find_similar_pairs
+
+    # 1. Verify multi-index 4x16-bit band bucketing matches exact brute force
+    sigs = [
+        {
+            "photo_id": 1,
+            "phash_hex": "0f0f0f0f0f0f0f0f",
+            "dhash_hex": "1111222233334444",
+            "phash_int": 0x0F0F0F0F0F0F0F0F,
+            "dhash_int": 0x1111222233334444,
+            "hist": [0.25] * 12,
+        },
+        {
+            "photo_id": 2,
+            # 3 bits different from photo 1
+            "phash_hex": "0f0f0f0e0f0f0f0c",
+            "dhash_hex": "1111222233334445",
+            "phash_int": 0x0F0F0F0E0F0F0F0C,
+            "dhash_int": 0x1111222233334445,
+            "hist": [0.25] * 12,
+        },
+        {
+            "photo_id": 3,
+            # Completely unrelated hash
+            "phash_hex": "f0f0f0f0f0f0f0f0",
+            "dhash_hex": "eeeeccccbbbb9999",
+            "phash_int": 0xF0F0F0F0F0F0F0F0,
+            "dhash_int": 0xEEEECCCCBBBB9999,
+            "hist": [0.25] * 12,
+        },
+    ]
+    exact = _find_similar_pairs(sigs, max_hamming=10, mih_threshold=100)
+    mih = _find_similar_pairs(sigs, max_hamming=10, mih_threshold=0)
+    assert exact == mih
+    assert len(mih) == 1
+    assert (mih[0][0], mih[0][1]) == (1, 2)
+
+    # 2. Verify bulk tags/people, DB size reporting, online SQLite backup, and curation JSON export
+    photos_dir = tmp_path / "bulk_photos"
+    photos_dir.mkdir()
+    for i in range(3):
+        (photos_dir / f"shot_{i}.png").write_bytes(
+            _make_png(24, 24, lambda x, y, w, h, k=i: (40 + k * 50, x * 8, y * 8))
+        )
+
+    catalog_db = tmp_path / "catalog.db"
+    scan_catalog(catalog_db, photos_dir, label="Bulk Test")
+
+    app = create_app(
+        database_path=tmp_path / "bilder.db",
+        catalog_database_path=catalog_db,
+        base_path="/bilder",
+        static_dir=tmp_path / "none",
+    )
+
+    with TestClient(app) as client:
+        photos = client.get("/bilder/api/search").json()["photos"]
+        pids = [p["id"] for p in photos]
+        assert len(pids) == 3
+
+        # Bulk tag & bulk person
+        bt = client.post(
+            "/bilder/api/photos/bulk/tags",
+            json={"photo_ids": pids, "name": "summer"},
+        )
+        assert bt.status_code == 200
+        assert bt.json()["added_count"] == 3
+
+        bp = client.post(
+            "/bilder/api/photos/bulk/people",
+            json={"photo_ids": pids[:2], "name": "Martin"},
+        )
+        assert bp.status_code == 200
+        assert bp.json()["added_count"] == 2
+
+        # Create a virtual collection and add photos
+        col = client.post(
+            "/bilder/api/collections", json={"name": "Backup Album"}
+        ).json()
+        client.post(
+            f"/bilder/api/collections/{col['id']}/photos",
+            json={"photo_ids": pids},
+        )
+
+        # DB size reported by Inspector Meta, Inspector Dashboard, and System
+        meta = client.get("/bilder/api/inspector/meta").json()
+        live_ds = next(d for d in meta["datasets"] if d["id"] == "catalog")
+        assert isinstance(live_ds["size_bytes"], int) and live_ds["size_bytes"] > 0
+
+        dash = client.get("/bilder/api/inspector/dashboard?dataset=catalog").json()
+        assert isinstance(dash["database_size_bytes"], int) and dash["database_size_bytes"] > 0
+
+        sys_info = client.get("/bilder/api/system").json()
+        assert (
+            isinstance(sys_info["catalog_database_size_bytes"], int)
+            and sys_info["catalog_database_size_bytes"] > 0
+        )
+
+        # Safe online SQLite backup downloads a valid readable SQLite database
+        bak_resp = client.get("/bilder/api/system/backup/database")
+        assert bak_resp.status_code == 200
+        assert bak_resp.content.startswith(b"SQLite format 3\x00")
+        bak_file = tmp_path / "downloaded_backup.db"
+        bak_file.write_bytes(bak_resp.content)
+        bak_conn = sqlite3.connect(bak_file)
+        try:
+            count = bak_conn.execute("SELECT COUNT(*) FROM photo").fetchone()[0]
+            assert count == 3
+        finally:
+            bak_conn.close()
+
+        # Portable curation JSON export contains collections, tags, and people with sha256 refs
+        exp_resp = client.get("/bilder/api/system/export/curation")
+        assert exp_resp.status_code == 200
+        exp = exp_resp.json()
+        assert exp["counts"]["collections"] == 1
+        assert exp["counts"]["manual_tags"] == 3
+        assert exp["counts"]["people_links"] == 2
+        assert exp["collections"][0]["name"] == "Backup Album"
+        assert len(exp["collections"][0]["photos"]) == 3
+        assert exp["collections"][0]["photos"][0]["sha256"] is not None
+
+        # Lazy cached thumbnails: size=thumb generates cached WebP/JPEG on disk, reports stats, and clears cleanly
+        thumb_resp = client.get(f"/bilder/api/photos/{pids[0]}/preview?size=thumb")
+        assert thumb_resp.status_code == 200
+        assert thumb_resp.headers["content-type"].startswith(("image/webp", "image/jpeg"))
+
+        med_resp = client.get(f"/bilder/api/photos/{pids[0]}/preview?size=medium")
+        assert med_resp.status_code == 200
+
+        bad_size = client.get(f"/bilder/api/photos/{pids[0]}/preview?size=giant")
+        assert bad_size.status_code == 400
+
+        sys_after_thumb = client.get("/bilder/api/system").json()
+        assert sys_after_thumb["thumbnail_cache"]["file_count"] >= 2
+        assert sys_after_thumb["thumbnail_cache"]["total_bytes"] > 0
+
+        cleared = client.post("/bilder/api/system/thumbnails/clear").json()
+        assert cleared["removed_files"] >= 2
+        assert cleared["cache"]["file_count"] == 0
+

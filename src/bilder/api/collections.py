@@ -18,6 +18,8 @@ from ..collections import (
     add_photo_person,
     add_photo_tag,
     add_photos_to_collection,
+    bulk_add_person,
+    bulk_add_tag,
     create_collection,
     delete_collection,
     get_search_facets,
@@ -27,10 +29,11 @@ from ..collections import (
     remove_photo_from_collection,
     remove_photo_person,
     remove_photo_tag,
-    resolve_photo_preview_file,
+    resolve_photo_preview_target,
     search_photos,
     update_collection,
 )
+from ..thumbnails import THUMBNAIL_PRESETS, get_or_create_thumbnail
 
 
 class CreateCollectionRequest(BaseModel):
@@ -51,9 +54,23 @@ class NameRequest(BaseModel):
     name: str
 
 
-def create_collections_router(*, catalog_database_path: Path) -> APIRouter:
+class BulkNameRequest(BaseModel):
+    photo_ids: list[int]
+    name: str
+
+
+def create_collections_router(
+    *,
+    catalog_database_path: Path,
+    thumbnail_cache_dir: Path | None = None,
+) -> APIRouter:
     """Build the Stage 5 FastAPI router."""
 
+    resolved_thumb_dir = (
+        thumbnail_cache_dir
+        if thumbnail_cache_dir is not None
+        else catalog_database_path.parent / "thumbnails"
+    )
     router = APIRouter(prefix="/api", tags=["search-collections"])
 
     def _run(fn: Any) -> Any:
@@ -178,6 +195,16 @@ def create_collections_router(*, catalog_database_path: Path) -> APIRouter:
             )
         )
 
+    @router.post("/photos/bulk/tags")
+    def api_bulk_add_tag(payload: BulkNameRequest) -> dict[str, Any]:
+        return _run(lambda conn: bulk_add_tag(conn, payload.photo_ids, payload.name))
+
+    @router.post("/photos/bulk/people")
+    def api_bulk_add_person(payload: BulkNameRequest) -> dict[str, Any]:
+        return _run(
+            lambda conn: bulk_add_person(conn, payload.photo_ids, payload.name)
+        )
+
     @router.post("/photos/{photo_id}/tags")
     def api_add_photo_tag(photo_id: int, payload: NameRequest) -> dict[str, Any]:
         return _run(lambda conn: add_photo_tag(conn, photo_id, payload.name))
@@ -199,10 +226,33 @@ def create_collections_router(*, catalog_database_path: Path) -> APIRouter:
         return _run(lambda conn: remove_photo_person(conn, photo_id, person_name))
 
     @router.get("/photos/{photo_id}/preview")
-    def api_photo_preview(photo_id: int) -> FileResponse:
-        file_path, media_type = _run(
-            lambda conn: resolve_photo_preview_file(conn, photo_id)
+    def api_photo_preview(
+        photo_id: int,
+        size: str = Query(default="full"),
+    ) -> FileResponse:
+        if size not in {"full", *THUMBNAIL_PRESETS.keys()}:
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid size parameter. Use 'thumb', 'medium', or 'full'.",
+            )
+        file_path, media_type, file_version_id = _run(
+            lambda conn: resolve_photo_preview_target(conn, photo_id)
         )
+        if size in THUMBNAIL_PRESETS and file_version_id is not None:
+            cached = get_or_create_thumbnail(
+                file_path,
+                cache_dir=resolved_thumb_dir,
+                file_version_id=file_version_id,
+                size=size,
+            )
+            if cached is not None:
+                thumb_path, thumb_media = cached
+                return FileResponse(
+                    thumb_path,
+                    media_type=thumb_media,
+                    headers={"Cache-Control": "private, max-age=86400"},
+                )
+
         return FileResponse(
             file_path,
             media_type=media_type,

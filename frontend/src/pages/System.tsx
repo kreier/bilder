@@ -2,6 +2,10 @@ import { useCallback, useEffect, useState } from "react";
 
 import {
     checkForUpdates,
+    clearThumbnailCache,
+    FORCE_WASM,
+    getCurationExportUrl,
+    getDatabaseBackupUrl,
     getSystemInfo,
     getUpdateStatus,
     requestContainerUpdate,
@@ -17,6 +21,8 @@ function System() {
     const [requesting, setRequesting] = useState(false);
     const [triggerError, setTriggerError] = useState<string | null>(null);
     const [copied, setCopied] = useState(false);
+    const [clearingThumbs, setClearingThumbs] = useState(false);
+    const [thumbMessage, setThumbMessage] = useState<string | null>(null);
 
     useEffect(() => {
         let active = true;
@@ -449,7 +455,7 @@ function System() {
                             <dd style={{ margin: 0 }}>{info.version}</dd>
 
                             <dt style={{ color: "#5f6368" }}>
-                                Phase 2 Catalogue DB
+                                Catalogue DB
                             </dt>
                             <dd
                                 style={{
@@ -459,6 +465,26 @@ function System() {
                                 }}
                             >
                                 {info.catalog_database ?? info.database}
+                                {info.catalog_database_size_bytes !== null &&
+                                    info.catalog_database_size_bytes !==
+                                        undefined && (
+                                        <span
+                                            style={{
+                                                marginLeft: "10px",
+                                                color: "#475569",
+                                                fontSize: "13px",
+                                            }}
+                                        >
+                                            (
+                                            {(
+                                                info.catalog_database_size_bytes /
+                                                1024
+                                            ).toLocaleString(undefined, {
+                                                maximumFractionDigits: 1,
+                                            })}{" "}
+                                            KB)
+                                        </span>
+                                    )}
                             </dd>
 
                             <dt style={{ color: "#5f6368" }}>Base Path</dt>
@@ -497,8 +523,168 @@ function System() {
                                     ? "Read-only"
                                     : "Read/Write"}
                             </dd>
+
+                            {info.thumbnail_cache && (
+                                <>
+                                    <dt style={{ color: "#5f6368" }}>
+                                        Thumbnail Cache
+                                    </dt>
+                                    <dd
+                                        style={{
+                                            margin: 0,
+                                            display: "flex",
+                                            alignItems: "center",
+                                            gap: "10px",
+                                            flexWrap: "wrap",
+                                        }}
+                                    >
+                                        <span>
+                                            {info.thumbnail_cache.file_count.toLocaleString()}{" "}
+                                            cached{" "}
+                                            {info.thumbnail_cache.format.toUpperCase()}{" "}
+                                            file(s) ·{" "}
+                                            {(
+                                                info.thumbnail_cache
+                                                    .total_bytes / 1024
+                                            ).toLocaleString(undefined, {
+                                                maximumFractionDigits: 1,
+                                            })}{" "}
+                                            KB
+                                        </span>
+                                        {!FORCE_WASM &&
+                                            info.thumbnail_cache.file_count >
+                                                0 && (
+                                                <button
+                                                    type="button"
+                                                    disabled={clearingThumbs}
+                                                    onClick={() => {
+                                                        setClearingThumbs(true);
+                                                        setThumbMessage(null);
+                                                        clearThumbnailCache()
+                                                            .then((res) => {
+                                                                setInfo(
+                                                                    (prev) =>
+                                                                        prev
+                                                                            ? {
+                                                                                  ...prev,
+                                                                                  thumbnail_cache:
+                                                                                      res.cache,
+                                                                              }
+                                                                            : prev,
+                                                                );
+                                                                setThumbMessage(
+                                                                    `Cleared ${res.removed_files.toLocaleString()} thumbnail(s) (${Math.round(res.freed_bytes / 1024).toLocaleString()} KB freed).`,
+                                                                );
+                                                            })
+                                                            .finally(() =>
+                                                                setClearingThumbs(
+                                                                    false,
+                                                                ),
+                                                            );
+                                                    }}
+                                                    style={{
+                                                        padding: "4px 10px",
+                                                        borderRadius: "6px",
+                                                        border: "1px solid #cbd5e1",
+                                                        background: "#ffffff",
+                                                        color: "#334155",
+                                                        fontSize: "12px",
+                                                        fontWeight: 600,
+                                                        cursor: "pointer",
+                                                    }}
+                                                >
+                                                    {clearingThumbs
+                                                        ? "Clearing…"
+                                                        : "Clear Cache"}
+                                                </button>
+                                            )}
+                                        {thumbMessage && (
+                                            <span
+                                                style={{
+                                                    fontSize: "12px",
+                                                    color: "#047857",
+                                                    fontWeight: 600,
+                                                }}
+                                            >
+                                                {thumbMessage}
+                                            </span>
+                                        )}
+                                    </dd>
+                                </>
+                            )}
                         </dl>
                     </section>
+
+                    {!FORCE_WASM && (
+                        <section
+                            style={{
+                                background: "#ffffff",
+                                border: "1px solid #dfe1e5",
+                                borderRadius: "10px",
+                                padding: "24px",
+                            }}
+                        >
+                            <h2 style={{ marginTop: 0, fontSize: "18px" }}>
+                                Catalogue Backup &amp; Curated Data Export
+                            </h2>
+                            <p
+                                style={{
+                                    marginTop: 0,
+                                    color: "#475569",
+                                    fontSize: "13.5px",
+                                    lineHeight: 1.5,
+                                }}
+                            >
+                                Download a crash-safe online SQLite snapshot
+                                using <code>sqlite3.backup()</code> (safe even
+                                while scans are running), or export your curated
+                                virtual collections, manual tags, people, and
+                                metadata overrides as portable JSON.
+                            </p>
+                            <div
+                                style={{
+                                    display: "flex",
+                                    gap: "12px",
+                                    flexWrap: "wrap",
+                                    alignItems: "center",
+                                }}
+                            >
+                                <a
+                                    href={getDatabaseBackupUrl()}
+                                    download
+                                    style={{
+                                        display: "inline-block",
+                                        padding: "9px 16px",
+                                        borderRadius: "8px",
+                                        background: "#2563eb",
+                                        color: "#ffffff",
+                                        textDecoration: "none",
+                                        fontWeight: 600,
+                                        fontSize: "13.5px",
+                                    }}
+                                >
+                                    Download Safe SQLite Backup (.db)
+                                </a>
+                                <a
+                                    href={getCurationExportUrl()}
+                                    download
+                                    style={{
+                                        display: "inline-block",
+                                        padding: "9px 16px",
+                                        borderRadius: "8px",
+                                        border: "1px solid #cbd5e1",
+                                        background: "#ffffff",
+                                        color: "#0f172a",
+                                        textDecoration: "none",
+                                        fontWeight: 600,
+                                        fontSize: "13.5px",
+                                    }}
+                                >
+                                    Export Curated Data (.json)
+                                </a>
+                            </div>
+                        </section>
+                    )}
                 </div>
             )}
         </section>

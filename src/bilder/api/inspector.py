@@ -163,6 +163,7 @@ def create_inspector_router(
         finally:
             conn.close()
 
+        size_bytes = target_path.stat().st_size if target_path.is_file() else None
         return {
             "dataset": active_dataset,
             "database": (
@@ -170,6 +171,7 @@ def create_inspector_router(
                 if active_dataset == "synthetic"
                 else str(target_path)
             ),
+            "database_size_bytes": size_bytes,
             **payload,
         }
 
@@ -178,11 +180,22 @@ def create_inspector_router(
         configured = _resolve_configured_catalog()
         default_dataset = "catalog" if configured is not None else "synthetic"
         phase1_info = _inspect_phase1_summary(database_path)
+        catalog_size = (
+            configured.stat().st_size
+            if configured is not None and configured.is_file()
+            else None
+        )
+        synthetic_size = (
+            synthetic_database_path.stat().st_size
+            if synthetic_database_path is not None
+            and synthetic_database_path.is_file()
+            else None
+        )
 
         datasets = [
             {
                 "id": "catalog",
-                "label": "Live Phase 2 Catalogue",
+                "label": "Live Catalogue",
                 "description": (
                     f"Clean ADR 0001 SQLite catalogue ({configured}) populated by your scans."
                     if configured is not None
@@ -190,6 +203,7 @@ def create_inspector_router(
                 ),
                 "available": configured is not None,
                 "path": str(configured) if configured is not None else None,
+                "size_bytes": catalog_size,
             },
             {
                 "id": "synthetic",
@@ -200,6 +214,7 @@ def create_inspector_router(
                 ),
                 "available": True,
                 "path": "built-in synthetic fixture",
+                "size_bytes": synthetic_size,
             },
         ]
 

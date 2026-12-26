@@ -258,7 +258,8 @@ def _compute_with_pillow(path: Path) -> VisualSignature | None:
 
             resampling = getattr(Image, "Resampling", Image).LANCZOS
             small32 = rgb_img.resize((32, 32), resampling)
-            rgb32_raw = list(small32.getdata())
+            get_pixels32 = getattr(small32, "get_flattened_data", small32.getdata)
+            rgb32_raw = list(get_pixels32())
             rgb32 = [(float(r), float(g), float(b)) for r, g, b in rgb32_raw]
             gray32 = [
                 [_rgb_to_luma(*rgb32[y * 32 + x]) for x in range(32)]
@@ -266,14 +267,16 @@ def _compute_with_pillow(path: Path) -> VisualSignature | None:
             ]
 
             small9x8 = rgb_img.convert("L").resize((9, 8), resampling)
-            g9_raw = list(small9x8.getdata())
+            get_pixels9 = getattr(small9x8, "get_flattened_data", small9x8.getdata)
+            g9_raw = list(get_pixels9())
             gray9x8 = [
                 [float(g9_raw[y * 9 + x]) for x in range(9)]
                 for y in range(8)
             ]
 
             small8x8 = rgb_img.convert("L").resize((8, 8), resampling)
-            gray8x8 = [float(v) for v in small8x8.getdata()]
+            get_pixels8 = getattr(small8x8, "get_flattened_data", small8x8.getdata)
+            gray8x8 = [float(v) for v in get_pixels8()]
 
             return VisualSignature(
                 phash_64=_compute_phash_from_32x32(gray32),

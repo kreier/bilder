@@ -349,6 +349,7 @@ def record_extracted_observations(
     scan_run_id: int | None,
     observations: list[ExtractedObservation],
     extractor_version: str = EXTRACTOR_VERSION,
+    commit: bool = True,
 ) -> int:
     """Persist new extracted observations idempotently and reconcile photo_metadata."""
 
@@ -390,7 +391,8 @@ def record_extracted_observations(
 
     if inserted > 0:
         reconcile_photo_metadata(connection, photo_id, commit=False)
-        connection.commit()
+        if commit:
+            connection.commit()
     return inserted
 
 
@@ -404,6 +406,7 @@ def extract_and_record_file_metadata(
     file_path: Path,
     root_path: Path | None = None,
     filesystem_mtime: str | None = None,
+    commit: bool = True,
 ) -> int:
     """Extract EXIF/XMP/filesystem metadata for a FileVersion and reconcile its Photo."""
 
@@ -421,6 +424,7 @@ def extract_and_record_file_metadata(
         file_version_id=file_version_id,
         scan_run_id=scan_run_id,
         observations=extracted,
+        commit=commit,
     )
 
 

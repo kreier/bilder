@@ -37,7 +37,7 @@ const CLUSTER_TYPE_LABELS: Record<string, string> = {
 
 function PhotoThumb({
     photo,
-    size = 88,
+    size = 180,
     onInspectSimilar,
 }: {
     photo: AnalysisPhotoBrief | null;
@@ -55,7 +55,7 @@ function PhotoThumb({
                     display: "flex",
                     alignItems: "center",
                     justifyContent: "center",
-                    fontSize: "11px",
+                    fontSize: "12px",
                     color: "#94a3b8",
                     flexShrink: 0,
                 }}
@@ -65,6 +65,12 @@ function PhotoThumb({
         );
     }
 
+    const previewPreset = size >= 240 ? "medium" : "thumb";
+    const relPath = photo.primary_rel_path ?? photo.primary_filename ?? "—";
+    const dims =
+        photo.width && photo.height ? `${photo.width}×${photo.height}` : null;
+    const dateStr = photo.captured_at ? photo.captured_at.slice(0, 10) : null;
+
     return (
         <div
             style={{
@@ -72,16 +78,16 @@ function PhotoThumb({
                 flexShrink: 0,
                 display: "flex",
                 flexDirection: "column",
-                gap: "4px",
+                gap: "5px",
             }}
         >
             <div
                 style={{
                     width: size,
-                    height: size,
+                    height: Math.round(size * 0.78),
                     borderRadius: "8px",
                     overflow: "hidden",
-                    background: "#e2e8f0",
+                    background: "#0f172a",
                     border: "1px solid #cbd5e1",
                     display: "flex",
                     alignItems: "center",
@@ -91,9 +97,10 @@ function PhotoThumb({
             >
                 {photo.previewable ? (
                     <img
-                        src={getPhotoPreviewUrl(photo.id)}
+                        src={getPhotoPreviewUrl(photo.id, previewPreset)}
                         alt={photo.primary_filename ?? `Photo #${photo.id}`}
                         loading="lazy"
+                        decoding="async"
                         style={{
                             width: "100%",
                             height: "100%",
@@ -103,28 +110,51 @@ function PhotoThumb({
                 ) : (
                     <span
                         style={{
-                            fontSize: "11px",
-                            color: "#475569",
+                            fontSize: "12px",
+                            color: "#e2e8f0",
                             fontWeight: 600,
                         }}
                     >
                         #{photo.id}
                     </span>
                 )}
+                <span
+                    style={{
+                        position: "absolute",
+                        top: "6px",
+                        left: "6px",
+                        padding: "2px 6px",
+                        borderRadius: "5px",
+                        background: "rgba(15, 23, 42, 0.75)",
+                        color: "#f8fafc",
+                        fontSize: "11px",
+                        fontWeight: 600,
+                        fontFamily:
+                            "ui-monospace, SFMono-Regular, Menlo, monospace",
+                    }}
+                >
+                    #{photo.id}
+                </span>
             </div>
             <div
                 style={{
-                    fontSize: "11px",
-                    color: "#334155",
+                    fontSize: "12px",
+                    lineHeight: 1.35,
+                    color: "#0f172a",
                     fontWeight: 600,
-                    overflow: "hidden",
-                    textOverflow: "ellipsis",
-                    whiteSpace: "nowrap",
+                    fontFamily:
+                        "ui-monospace, SFMono-Regular, Menlo, monospace",
+                    overflowWrap: "anywhere",
                 }}
-                title={photo.primary_rel_path ?? `Photo #${photo.id}`}
+                title={relPath}
             >
-                #{photo.id} · {photo.primary_filename ?? "—"}
+                {relPath}
             </div>
+            {(dims || dateStr) && (
+                <div style={{ fontSize: "11.5px", color: "#64748b" }}>
+                    {[dims, dateStr].filter(Boolean).join(" · ")}
+                </div>
+            )}
             {onInspectSimilar && (
                 <button
                     type="button"
@@ -134,10 +164,11 @@ function PhotoThumb({
                         background: "#ffffff",
                         color: "#2563eb",
                         borderRadius: "5px",
-                        padding: "2px 6px",
-                        fontSize: "11px",
+                        padding: "3px 8px",
+                        fontSize: "11.5px",
                         fontWeight: 600,
                         cursor: "pointer",
+                        alignSelf: "flex-start",
                     }}
                 >
                     Find similar
@@ -159,6 +190,7 @@ function Analysis() {
     const [statusFilter, setStatusFilter] = useState("pending");
     const [typeFilter, setTypeFilter] = useState("");
     const [clusterTypeFilter, setClusterTypeFilter] = useState("");
+    const [thumbSize, setThumbSize] = useState<number>(180);
     const [maxHamming, setMaxHamming] = useState(10);
     const [recompute, setRecompute] = useState(false);
 
@@ -204,7 +236,7 @@ function Analysis() {
             setError(
                 err instanceof Error
                     ? err.message
-                    : "Failed to load Phase 6 analysis state.",
+                    : "Failed to load analysis state.",
             );
         }
     }, [statusFilter, typeFilter, clusterTypeFilter]);
@@ -260,7 +292,7 @@ function Analysis() {
             setError(
                 err instanceof Error
                     ? err.message
-                    : "Could not start Phase 6 analysis.",
+                    : "Could not start analysis.",
             );
         }
     };
@@ -459,7 +491,7 @@ function Analysis() {
                         marginBottom: "20px",
                     }}
                 >
-                    Phase 6 perceptual analysis requires the self-hosted Bilder
+                    Perceptual analysis requires the self-hosted Bilder
                     backend with read-only access to the photo archive.
                 </div>
             )}
@@ -515,7 +547,7 @@ function Analysis() {
                             {job.status === "running"
                                 ? job.phase_detail || "Running analysis…"
                                 : job.status === "completed"
-                                  ? "Phase 6 analysis completed"
+                                  ? "Analysis completed"
                                   : job.status === "cancelled"
                                     ? "Analysis cancelled"
                                     : "Analysis failed"}
@@ -705,6 +737,7 @@ function Analysis() {
                             display: "flex",
                             gap: "10px",
                             flexWrap: "wrap",
+                            alignItems: "center",
                             marginBottom: "16px",
                         }}
                     >
@@ -733,6 +766,37 @@ function Analysis() {
                                 ),
                             )}
                         </select>
+
+                        <select
+                            aria-label="Thumbnail preview size"
+                            value={thumbSize}
+                            onChange={(e) =>
+                                setThumbSize(Number(e.target.value))
+                            }
+                            style={selectStyle}
+                        >
+                            <option value={120}>Preview: Small (120px)</option>
+                            <option value={180}>Preview: Medium (180px)</option>
+                            <option value={280}>Preview: Large (280px)</option>
+                        </select>
+
+                        <span
+                            style={{
+                                fontSize: "12.5px",
+                                color: "#475569",
+                                background: "#f8fafc",
+                                border: "1px solid #e2e8f0",
+                                borderRadius: "8px",
+                                padding: "6px 10px",
+                                flex: "1 1 280px",
+                            }}
+                        >
+                            <strong>Note:</strong> Accepting a Visual Similarity
+                            match records a non-destructive{" "}
+                            <code>visual_variant</code> link in{" "}
+                            <code>photo_derivation</code> without modifying or
+                            deleting files on disk.
+                        </span>
                     </div>
 
                     {proposals.length === 0 ? (
@@ -782,13 +846,15 @@ function Analysis() {
                                         <div
                                             style={{
                                                 display: "flex",
-                                                gap: "14px",
+                                                gap: "16px",
                                                 flex: 1,
                                                 minWidth: "280px",
+                                                flexWrap: "wrap",
                                             }}
                                         >
                                             <PhotoThumb
                                                 photo={prop.photo}
+                                                size={thumbSize}
                                                 onInspectSimilar={(id) =>
                                                     void runSimilarLookup(id)
                                                 }
@@ -796,6 +862,7 @@ function Analysis() {
                                             {prop.related_photo && (
                                                 <PhotoThumb
                                                     photo={prop.related_photo}
+                                                    size={thumbSize}
                                                     onInspectSimilar={(id) =>
                                                         void runSimilarLookup(
                                                             id,
@@ -804,7 +871,7 @@ function Analysis() {
                                                 />
                                             )}
 
-                                            <div style={{ flex: 1 }}>
+                                            <div style={{ flex: "1 1 220px" }}>
                                                 <div
                                                     style={{
                                                         display: "flex",
@@ -861,16 +928,43 @@ function Analysis() {
                                                 >
                                                     {prop.title}
                                                 </div>
-                                                <p
-                                                    style={{
-                                                        margin: "6px 0 0",
-                                                        fontSize: "13px",
-                                                        color: "#475569",
-                                                        lineHeight: 1.5,
-                                                    }}
-                                                >
-                                                    {prop.reason}
-                                                </p>
+                                                {prop.proposal_type ===
+                                                "visual_duplicate" ? (
+                                                    <div
+                                                        style={{
+                                                            marginTop: "6px",
+                                                            fontSize: "12.5px",
+                                                            color: "#475569",
+                                                            fontFamily:
+                                                                "ui-monospace, SFMono-Regular, Menlo, monospace",
+                                                        }}
+                                                    >
+                                                        pHash d=
+                                                        {String(
+                                                            prop.payload
+                                                                .phash_distance ??
+                                                                "?",
+                                                        )}
+                                                        /64 · dHash d=
+                                                        {String(
+                                                            prop.payload
+                                                                .dhash_distance ??
+                                                                "?",
+                                                        )}
+                                                        /64
+                                                    </div>
+                                                ) : (
+                                                    <p
+                                                        style={{
+                                                            margin: "6px 0 0",
+                                                            fontSize: "13px",
+                                                            color: "#475569",
+                                                            lineHeight: 1.5,
+                                                        }}
+                                                    >
+                                                        {prop.reason}
+                                                    </p>
+                                                )}
 
                                                 {options &&
                                                     prop.status ===
@@ -1015,7 +1109,14 @@ function Analysis() {
             {/* Tab 2: Clusters */}
             {tab === "clusters" && (
                 <div>
-                    <div style={{ marginBottom: "16px" }}>
+                    <div
+                        style={{
+                            display: "flex",
+                            gap: "10px",
+                            flexWrap: "wrap",
+                            marginBottom: "16px",
+                        }}
+                    >
                         <select
                             value={clusterTypeFilter}
                             onChange={(e) =>
@@ -1031,6 +1132,18 @@ function Analysis() {
                                     </option>
                                 ),
                             )}
+                        </select>
+                        <select
+                            aria-label="Cluster thumbnail preview size"
+                            value={thumbSize}
+                            onChange={(e) =>
+                                setThumbSize(Number(e.target.value))
+                            }
+                            style={selectStyle}
+                        >
+                            <option value={120}>Preview: Small (120px)</option>
+                            <option value={180}>Preview: Medium (180px)</option>
+                            <option value={280}>Preview: Large (280px)</option>
                         </select>
                     </div>
 
@@ -1105,7 +1218,7 @@ function Analysis() {
                                             >
                                                 <PhotoThumb
                                                     photo={m.photo}
-                                                    size={92}
+                                                    size={thumbSize}
                                                     onInspectSimilar={(id) =>
                                                         void runSimilarLookup(
                                                             id,
@@ -1288,7 +1401,7 @@ function Analysis() {
                                         >
                                             <PhotoThumb
                                                 photo={m.photo}
-                                                size={112}
+                                                size={thumbSize}
                                                 onInspectSimilar={(id) =>
                                                     void runSimilarLookup(id)
                                                 }

@@ -4,6 +4,8 @@ import {
     addPhotoPerson,
     addPhotosToCollection,
     addPhotoTag,
+    bulkAddPerson,
+    bulkAddTag,
     getPhotoPreviewUrl,
     removePhotoFromCollection,
     removePhotoPerson,
@@ -34,26 +36,398 @@ export function PhotoGallery({
     activeCollectionId,
 }: PhotoGalleryProps) {
     const [selectedId, setSelectedId] = useState<number | null>(null);
-    const selectedPhoto =
+    const [selectMode, setSelectMode] = useState(false);
+    const [checkedIds, setCheckedIds] = useState<number[]>([]);
+    const [bulkCollectionId, setBulkCollectionId] = useState("");
+    const [bulkTag, setBulkTag] = useState("");
+    const [bulkPerson, setBulkPerson] = useState("");
+    const [bulkBusy, setBulkBusy] = useState(false);
+    const [bulkNotice, setBulkNotice] = useState<string | null>(null);
+    const [bulkError, setBulkError] = useState<string | null>(null);
+
+    const visiblePhotoIds = new Set(photos.map((p) => p.id));
+    const activeCheckedIds = checkedIds.filter((id) => visiblePhotoIds.has(id));
+    const activeCheckedSet = new Set(activeCheckedIds);
+
+    const selectedIndex =
         selectedId !== null
-            ? (photos.find((p) => p.id === selectedId) ?? null)
-            : null;
+            ? photos.findIndex((p) => p.id === selectedId)
+            : -1;
+    const selectedPhoto = selectedIndex >= 0 ? photos[selectedIndex] : null;
+
+    const goPrev = () => {
+        if (selectedIndex > 0) {
+            setSelectedId(photos[selectedIndex - 1].id);
+        }
+    };
+
+    const goNext = () => {
+        if (selectedIndex >= 0 && selectedIndex < photos.length - 1) {
+            setSelectedId(photos[selectedIndex + 1].id);
+        }
+    };
 
     useEffect(() => {
         if (selectedId === null) {
             return;
         }
         const onKey = (e: KeyboardEvent) => {
+            const target = e.target as HTMLElement | null;
+            const isTyping =
+                target &&
+                (target.tagName === "INPUT" ||
+                    target.tagName === "TEXTAREA" ||
+                    target.tagName === "SELECT");
+
             if (e.key === "Escape") {
                 setSelectedId(null);
+            } else if (!isTyping && e.key === "ArrowLeft") {
+                if (selectedIndex > 0) {
+                    e.preventDefault();
+                    setSelectedId(photos[selectedIndex - 1].id);
+                }
+            } else if (!isTyping && e.key === "ArrowRight") {
+                if (selectedIndex >= 0 && selectedIndex < photos.length - 1) {
+                    e.preventDefault();
+                    setSelectedId(photos[selectedIndex + 1].id);
+                }
             }
         };
         window.addEventListener("keydown", onKey);
         return () => window.removeEventListener("keydown", onKey);
-    }, [selectedId]);
+    }, [selectedId, selectedIndex, photos]);
+
+    const toggleChecked = (photoId: number) => {
+        setCheckedIds((prev) =>
+            prev.includes(photoId)
+                ? prev.filter((id) => id !== photoId)
+                : [...prev, photoId],
+        );
+    };
+
+    const handleBulkCollection = async (e: React.FormEvent) => {
+        e.preventDefault();
+        if (!bulkCollectionId || activeCheckedIds.length === 0) return;
+        setBulkBusy(true);
+        setBulkError(null);
+        setBulkNotice(null);
+        try {
+            const colId = Number(bulkCollectionId);
+            const res = await addPhotosToCollection(colId, activeCheckedIds);
+            const colName =
+                collections.find((c) => c.id === colId)?.name ?? "collection";
+            setBulkNotice(
+                `Added ${res.added_count} photo(s) to "${colName}".`,
+            );
+            setBulkCollectionId("");
+            onChanged();
+        } catch (err: unknown) {
+            setBulkError(
+                err instanceof Error
+                    ? err.message
+                    : "Could not add selected photos to collection.",
+            );
+        } finally {
+            setBulkBusy(false);
+        }
+    };
+
+    const handleBulkTag = async (e: React.FormEvent) => {
+        e.preventDefault();
+        if (!bulkTag.trim() || activeCheckedIds.length === 0) return;
+        setBulkBusy(true);
+        setBulkError(null);
+        setBulkNotice(null);
+        try {
+            const res = await bulkAddTag(activeCheckedIds, bulkTag.trim());
+            setBulkNotice(
+                `Applied tag #${res.name} to ${res.added_count} photo(s).`,
+            );
+            setBulkTag("");
+            onChanged();
+        } catch (err: unknown) {
+            setBulkError(
+                err instanceof Error
+                    ? err.message
+                    : "Could not tag selected photos.",
+            );
+        } finally {
+            setBulkBusy(false);
+        }
+    };
+
+    const handleBulkPerson = async (e: React.FormEvent) => {
+        e.preventDefault();
+        if (!bulkPerson.trim() || activeCheckedIds.length === 0) return;
+        setBulkBusy(true);
+        setBulkError(null);
+        setBulkNotice(null);
+        try {
+            const res = await bulkAddPerson(
+                activeCheckedIds,
+                bulkPerson.trim(),
+            );
+            setBulkNotice(
+                `Tagged "${res.name}" on ${res.added_count} photo(s).`,
+            );
+            setBulkPerson("");
+            onChanged();
+        } catch (err: unknown) {
+            setBulkError(
+                err instanceof Error
+                    ? err.message
+                    : "Could not tag person on selected photos.",
+            );
+        } finally {
+            setBulkBusy(false);
+        }
+    };
 
     return (
         <>
+            {/* Compact Multi-Select & Bulk Action Bar */}
+            {photos.length > 0 && (
+                <div
+                    style={{
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: "8px",
+                        marginBottom: "12px",
+                    }}
+                >
+                    <div
+                        style={{
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            gap: "10px",
+                            flexWrap: "wrap",
+                        }}
+                    >
+                        <div
+                            style={{
+                                display: "flex",
+                                alignItems: "center",
+                                gap: "8px",
+                                flexWrap: "wrap",
+                            }}
+                        >
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    if (selectMode) {
+                                        setSelectMode(false);
+                                        setCheckedIds([]);
+                                        setBulkNotice(null);
+                                        setBulkError(null);
+                                    } else {
+                                        setSelectMode(true);
+                                    }
+                                }}
+                                style={{
+                                    ...buttonStyle,
+                                    background: selectMode
+                                        ? "#2563eb"
+                                        : "#ffffff",
+                                    color: selectMode ? "#ffffff" : "#0f172a",
+                                    borderColor: selectMode
+                                        ? "#2563eb"
+                                        : "#cbd5e1",
+                                    fontSize: "12.5px",
+                                    padding: "5px 11px",
+                                }}
+                            >
+                                {selectMode ? "Done Selecting" : "Select Photos"}
+                            </button>
+
+                            {(selectMode || activeCheckedIds.length > 0) && (
+                                <>
+                                    <button
+                                        type="button"
+                                        onClick={() =>
+                                            setCheckedIds(
+                                                photos.map((p) => p.id),
+                                            )
+                                        }
+                                        style={{
+                                            ...buttonStyle,
+                                            fontSize: "12px",
+                                            padding: "5px 10px",
+                                        }}
+                                    >
+                                        Select Page ({photos.length})
+                                    </button>
+                                    {activeCheckedIds.length > 0 && (
+                                        <button
+                                            type="button"
+                                            onClick={() => setCheckedIds([])}
+                                            style={{
+                                                ...buttonStyle,
+                                                fontSize: "12px",
+                                                padding: "5px 10px",
+                                            }}
+                                        >
+                                            Clear ({activeCheckedIds.length})
+                                        </button>
+                                    )}
+                                </>
+                            )}
+                        </div>
+
+                        {bulkNotice && (
+                            <span
+                                style={{
+                                    fontSize: "12.5px",
+                                    color: "#047857",
+                                    fontWeight: 600,
+                                }}
+                            >
+                                {bulkNotice}
+                            </span>
+                        )}
+                        {bulkError && (
+                            <span
+                                style={{
+                                    fontSize: "12.5px",
+                                    color: "#b91c1c",
+                                    fontWeight: 600,
+                                }}
+                            >
+                                {bulkError}
+                            </span>
+                        )}
+                    </div>
+
+                    {activeCheckedIds.length > 0 && (
+                        <div
+                            style={{
+                                ...cardStyle,
+                                padding: "10px 14px",
+                                background: "#eff6ff",
+                                borderColor: "#bfdbfe",
+                                display: "flex",
+                                gap: "12px",
+                                flexWrap: "wrap",
+                                alignItems: "center",
+                            }}
+                        >
+                            <strong
+                                style={{ fontSize: "13px", color: "#1e3a8a" }}
+                            >
+                                {activeCheckedIds.length} selected:
+                            </strong>
+
+                            {collections.length > 0 && (
+                                <form
+                                    onSubmit={(e) =>
+                                        void handleBulkCollection(e)
+                                    }
+                                    style={{ display: "flex", gap: "6px" }}
+                                >
+                                    <select
+                                        value={bulkCollectionId}
+                                        onChange={(e) =>
+                                            setBulkCollectionId(e.target.value)
+                                        }
+                                        disabled={bulkBusy}
+                                        style={{
+                                            ...inputStyle,
+                                            padding: "5px 8px",
+                                            fontSize: "12px",
+                                        }}
+                                    >
+                                        <option value="">
+                                            Add to collection…
+                                        </option>
+                                        {collections.map((c) => (
+                                            <option
+                                                key={c.id}
+                                                value={String(c.id)}
+                                            >
+                                                {c.name}
+                                            </option>
+                                        ))}
+                                    </select>
+                                    <button
+                                        type="submit"
+                                        disabled={bulkBusy || !bulkCollectionId}
+                                        style={{
+                                            ...buttonStyle,
+                                            padding: "5px 10px",
+                                            fontSize: "12px",
+                                        }}
+                                    >
+                                        Add
+                                    </button>
+                                </form>
+                            )}
+
+                            <form
+                                onSubmit={(e) => void handleBulkTag(e)}
+                                style={{ display: "flex", gap: "6px" }}
+                            >
+                                <input
+                                    type="text"
+                                    placeholder="Bulk tag…"
+                                    value={bulkTag}
+                                    onChange={(e) => setBulkTag(e.target.value)}
+                                    disabled={bulkBusy}
+                                    style={{
+                                        ...inputStyle,
+                                        padding: "5px 8px",
+                                        width: "130px",
+                                        fontSize: "12px",
+                                    }}
+                                />
+                                <button
+                                    type="submit"
+                                    disabled={bulkBusy || !bulkTag.trim()}
+                                    style={{
+                                        ...buttonStyle,
+                                        padding: "5px 10px",
+                                        fontSize: "12px",
+                                    }}
+                                >
+                                    Tag
+                                </button>
+                            </form>
+
+                            <form
+                                onSubmit={(e) => void handleBulkPerson(e)}
+                                style={{ display: "flex", gap: "6px" }}
+                            >
+                                <input
+                                    type="text"
+                                    placeholder="Bulk person…"
+                                    value={bulkPerson}
+                                    onChange={(e) =>
+                                        setBulkPerson(e.target.value)
+                                    }
+                                    disabled={bulkBusy}
+                                    style={{
+                                        ...inputStyle,
+                                        padding: "5px 8px",
+                                        width: "130px",
+                                        fontSize: "12px",
+                                    }}
+                                />
+                                <button
+                                    type="submit"
+                                    disabled={bulkBusy || !bulkPerson.trim()}
+                                    style={{
+                                        ...buttonStyle,
+                                        padding: "5px 10px",
+                                        fontSize: "12px",
+                                    }}
+                                >
+                                    Add Person
+                                </button>
+                            </form>
+                        </div>
+                    )}
+                </div>
+            )}
+
             <div
                 style={{
                     display: "grid",
@@ -66,7 +440,16 @@ export function PhotoGallery({
                     <PhotoTile
                         key={photo.id}
                         photo={photo}
-                        onSelect={() => setSelectedId(photo.id)}
+                        selectMode={selectMode}
+                        checked={activeCheckedSet.has(photo.id)}
+                        onToggleCheck={() => toggleChecked(photo.id)}
+                        onSelect={() => {
+                            if (selectMode) {
+                                toggleChecked(photo.id);
+                            } else {
+                                setSelectedId(photo.id);
+                            }
+                        }}
                         activeCollectionId={activeCollectionId}
                         onRemoveFromCollection={
                             activeCollectionId !== undefined
@@ -85,7 +468,14 @@ export function PhotoGallery({
 
             {selectedPhoto && (
                 <PhotoLightbox
+                    key={selectedPhoto.id}
                     photo={selectedPhoto}
+                    index={selectedIndex}
+                    total={photos.length}
+                    onPrev={selectedIndex > 0 ? goPrev : undefined}
+                    onNext={
+                        selectedIndex < photos.length - 1 ? goNext : undefined
+                    }
                     collections={collections}
                     onClose={() => setSelectedId(null)}
                     onChanged={onChanged}
@@ -97,11 +487,17 @@ export function PhotoGallery({
 
 function PhotoTile({
     photo,
+    selectMode,
+    checked,
+    onToggleCheck,
     onSelect,
     activeCollectionId,
     onRemoveFromCollection,
 }: {
     photo: PhotoCardItem;
+    selectMode: boolean;
+    checked: boolean;
+    onToggleCheck: () => void;
     onSelect: () => void;
     activeCollectionId?: number;
     onRemoveFromCollection?: () => Promise<void>;
@@ -117,99 +513,127 @@ function PhotoTile({
                 overflow: "hidden",
                 display: "flex",
                 flexDirection: "column",
+                borderColor: checked ? "#2563eb" : undefined,
+                boxShadow: checked ? "0 0 0 2px #93c5fd" : undefined,
             }}
         >
-            <button
-                type="button"
-                onClick={onSelect}
-                style={{
-                    border: "none",
-                    padding: 0,
-                    background: "#0f172a",
-                    aspectRatio: "4 / 3",
-                    width: "100%",
-                    cursor: "pointer",
-                    position: "relative",
-                    overflow: "hidden",
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                }}
-            >
-                {photo.previewable && !imgFailed ? (
-                    <img
-                        src={getPhotoPreviewUrl(photo.id)}
-                        alt={
-                            photo.title ??
-                            photo.primary_filename ??
-                            `Photo #${photo.id}`
-                        }
-                        loading="lazy"
-                        decoding="async"
-                        onError={() => setImgFailed(true)}
-                        style={{
-                            width: "100%",
-                            height: "100%",
-                            objectFit: "cover",
-                            display: "block",
-                        }}
-                    />
-                ) : (
-                    <div
-                        style={{
-                            color: "#94a3b8",
-                            fontSize: "12.5px",
-                            textAlign: "center",
-                            padding: "12px",
-                        }}
-                    >
-                        <div style={{ fontWeight: 700, fontSize: "15px", color: "#e2e8f0" }}>
-                            {photo.formats.join(" + ") || "PHOTO"}
-                        </div>
-                        <div style={{ marginTop: "4px" }}>
-                            {photo.status === "missing"
-                                ? "Missing on disk"
-                                : "No web preview"}
-                        </div>
-                    </div>
-                )}
-
-                <span
+            <div style={{ position: "relative" }}>
+                <button
+                    type="button"
+                    onClick={onSelect}
                     style={{
-                        position: "absolute",
-                        top: "8px",
-                        left: "8px",
-                        padding: "2px 6px",
-                        borderRadius: "5px",
-                        background: "rgba(15, 23, 42, 0.72)",
-                        color: "#f8fafc",
-                        fontSize: "11px",
-                        fontWeight: 600,
-                        fontFamily:
-                            "ui-monospace, SFMono-Regular, Menlo, monospace",
+                        border: "none",
+                        padding: 0,
+                        background: "#0f172a",
+                        aspectRatio: "4 / 3",
+                        width: "100%",
+                        cursor: "pointer",
+                        position: "relative",
+                        overflow: "hidden",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "center",
                     }}
                 >
-                    #{photo.id}
-                </span>
+                    {photo.previewable && !imgFailed ? (
+                        <img
+                            src={getPhotoPreviewUrl(photo.id, "thumb")}
+                            alt={
+                                photo.title ??
+                                photo.primary_filename ??
+                                `Photo #${photo.id}`
+                            }
+                            loading="lazy"
+                            decoding="async"
+                            onError={() => setImgFailed(true)}
+                            style={{
+                                width: "100%",
+                                height: "100%",
+                                objectFit: "cover",
+                                display: "block",
+                            }}
+                        />
+                    ) : (
+                        <div
+                            style={{
+                                color: "#94a3b8",
+                                fontSize: "12.5px",
+                                textAlign: "center",
+                                padding: "12px",
+                            }}
+                        >
+                            <div
+                                style={{
+                                    fontWeight: 700,
+                                    fontSize: "15px",
+                                    color: "#e2e8f0",
+                                }}
+                            >
+                                {photo.formats.join(" + ") || "PHOTO"}
+                            </div>
+                            <div style={{ marginTop: "4px" }}>
+                                {photo.status === "missing"
+                                    ? "Missing on disk"
+                                    : "No web preview"}
+                            </div>
+                        </div>
+                    )}
 
-                {photo.formats.length > 0 && (
                     <span
                         style={{
                             position: "absolute",
                             top: "8px",
-                            right: "8px",
+                            left: selectMode || checked ? "36px" : "8px",
                             padding: "2px 6px",
                             borderRadius: "5px",
                             background: "rgba(15, 23, 42, 0.72)",
-                            color: "#e2e8f0",
-                            fontSize: "10.5px",
+                            color: "#f8fafc",
+                            fontSize: "11px",
                             fontWeight: 600,
+                            fontFamily:
+                                "ui-monospace, SFMono-Regular, Menlo, monospace",
                         }}
                     >
-                        {photo.formats.join("+")}
+                        #{photo.id}
                     </span>
+
+                    {photo.formats.length > 0 && (
+                        <span
+                            style={{
+                                position: "absolute",
+                                top: "8px",
+                                right: "8px",
+                                padding: "2px 6px",
+                                borderRadius: "5px",
+                                background: "rgba(15, 23, 42, 0.72)",
+                                color: "#e2e8f0",
+                                fontSize: "10.5px",
+                                fontWeight: 600,
+                            }}
+                        >
+                            {photo.formats.join("+")}
+                        </span>
+                    )}
+                </button>
+
+                {(selectMode || checked) && (
+                    <input
+                        type="checkbox"
+                        aria-label={`Select photo #${photo.id}`}
+                        checked={checked}
+                        onChange={onToggleCheck}
+                        style={{
+                            position: "absolute",
+                            top: "8px",
+                            left: "8px",
+                            width: "18px",
+                            height: "18px",
+                            cursor: "pointer",
+                            accentColor: "#2563eb",
+                        }}
+                    />
                 )}
-            </button>
+            </div>
 
             <div
                 style={{
@@ -231,7 +655,9 @@ function PhotoTile({
                     }}
                     title={photo.title ?? photo.primary_rel_path ?? undefined}
                 >
-                    {photo.title ?? photo.primary_filename ?? `Photo #${photo.id}`}
+                    {photo.title ??
+                        photo.primary_filename ??
+                        `Photo #${photo.id}`}
                 </div>
 
                 <div style={{ color: "#64748b", fontSize: "11.5px" }}>
@@ -241,7 +667,9 @@ function PhotoTile({
                     {photo.camera_model ? ` · ${photo.camera_model}` : ""}
                 </div>
 
-                {(photo.tags.length > 0 || photo.people.length > 0 || photo.has_gps) && (
+                {(photo.tags.length > 0 ||
+                    photo.people.length > 0 ||
+                    photo.has_gps) && (
                     <div
                         style={{
                             display: "flex",
@@ -250,12 +678,18 @@ function PhotoTile({
                             marginTop: "4px",
                         }}
                     >
-                        {photo.has_gps && <StatusBadge value="exif" label="GPS" />}
+                        {photo.has_gps && (
+                            <StatusBadge value="exif" label="GPS" />
+                        )}
                         {photo.people.slice(0, 2).map((p) => (
                             <StatusBadge key={p} value="file_moved" label={p} />
                         ))}
                         {photo.tags.slice(0, 2).map((t) => (
-                            <StatusBadge key={t} value="classified" label={`#${t}`} />
+                            <StatusBadge
+                                key={t}
+                                value="classified"
+                                label={`#${t}`}
+                            />
                         ))}
                     </div>
                 )}
@@ -282,11 +716,19 @@ function PhotoTile({
 
 function PhotoLightbox({
     photo,
+    index,
+    total,
+    onPrev,
+    onNext,
     collections,
     onClose,
     onChanged,
 }: {
     photo: PhotoCardItem;
+    index: number;
+    total: number;
+    onPrev?: () => void;
+    onNext?: () => void;
     collections: CollectionItem[];
     onClose: () => void;
     onChanged: () => void;
@@ -306,7 +748,9 @@ function PhotoLightbox({
             setNewTag("");
             onChanged();
         } catch (err: unknown) {
-            setActionError(err instanceof Error ? err.message : "Could not add tag.");
+            setActionError(
+                err instanceof Error ? err.message : "Could not add tag.",
+            );
         }
     };
 
@@ -335,7 +779,9 @@ function PhotoLightbox({
             onChanged();
         } catch (err: unknown) {
             setActionError(
-                err instanceof Error ? err.message : "Could not add to collection.",
+                err instanceof Error
+                    ? err.message
+                    : "Could not add to collection.",
             );
         }
     };
@@ -365,7 +811,8 @@ function PhotoLightbox({
                     width: "100%",
                     maxHeight: "90vh",
                     display: "grid",
-                    gridTemplateColumns: "minmax(320px, 1.4fr) minmax(280px, 1fr)",
+                    gridTemplateColumns:
+                        "minmax(320px, 1.4fr) minmax(280px, 1fr)",
                     overflow: "hidden",
                     boxShadow: "0 20px 50px rgba(0, 0, 0, 0.35)",
                 }}
@@ -378,12 +825,17 @@ function PhotoLightbox({
                         justifyContent: "center",
                         minHeight: "360px",
                         maxHeight: "90vh",
+                        position: "relative",
                     }}
                 >
                     {photo.previewable && !imgFailed ? (
                         <img
-                            src={getPhotoPreviewUrl(photo.id)}
-                            alt={photo.title ?? photo.primary_filename ?? `Photo #${photo.id}`}
+                            src={getPhotoPreviewUrl(photo.id, "medium")}
+                            alt={
+                                photo.title ??
+                                photo.primary_filename ??
+                                `Photo #${photo.id}`
+                            }
                             onError={() => setImgFailed(true)}
                             style={{
                                 maxWidth: "100%",
@@ -392,7 +844,13 @@ function PhotoLightbox({
                             }}
                         />
                     ) : (
-                        <div style={{ color: "#cbd5e1", textAlign: "center", padding: "24px" }}>
+                        <div
+                            style={{
+                                color: "#cbd5e1",
+                                textAlign: "center",
+                                padding: "24px",
+                            }}
+                        >
                             <div style={{ fontSize: "18px", fontWeight: 700 }}>
                                 {photo.formats.join(" + ") || "PHOTO"}
                             </div>
@@ -401,6 +859,72 @@ function PhotoLightbox({
                             </p>
                         </div>
                     )}
+
+                    {onPrev && (
+                        <button
+                            type="button"
+                            aria-label="Previous photo"
+                            title="Previous photo (←)"
+                            onClick={onPrev}
+                            style={{
+                                position: "absolute",
+                                left: "12px",
+                                top: "50%",
+                                transform: "translateY(-50%)",
+                                width: "36px",
+                                height: "36px",
+                                borderRadius: "999px",
+                                border: "1px solid rgba(255,255,255,0.25)",
+                                background: "rgba(15, 23, 42, 0.72)",
+                                color: "#ffffff",
+                                fontSize: "16px",
+                                cursor: "pointer",
+                            }}
+                        >
+                            ←
+                        </button>
+                    )}
+
+                    {onNext && (
+                        <button
+                            type="button"
+                            aria-label="Next photo"
+                            title="Next photo (→)"
+                            onClick={onNext}
+                            style={{
+                                position: "absolute",
+                                right: "12px",
+                                top: "50%",
+                                transform: "translateY(-50%)",
+                                width: "36px",
+                                height: "36px",
+                                borderRadius: "999px",
+                                border: "1px solid rgba(255,255,255,0.25)",
+                                background: "rgba(15, 23, 42, 0.72)",
+                                color: "#ffffff",
+                                fontSize: "16px",
+                                cursor: "pointer",
+                            }}
+                        >
+                            →
+                        </button>
+                    )}
+
+                    <span
+                        style={{
+                            position: "absolute",
+                            bottom: "10px",
+                            left: "50%",
+                            transform: "translateX(-50%)",
+                            padding: "3px 10px",
+                            borderRadius: "999px",
+                            background: "rgba(15, 23, 42, 0.72)",
+                            color: "#e2e8f0",
+                            fontSize: "11.5px",
+                        }}
+                    >
+                        {index + 1} / {total} · ← / → to navigate · Esc to close
+                    </span>
                 </div>
 
                 <div
@@ -425,7 +949,15 @@ function PhotoLightbox({
                             <h2 style={{ margin: 0, fontSize: "17px" }}>
                                 {photo.title ?? `Photo #${photo.id}`}
                             </h2>
-                            <div style={{ ...monoStyle, fontSize: "11.5px", color: "#64748b", marginTop: "3px", overflowWrap: "anywhere" }}>
+                            <div
+                                style={{
+                                    ...monoStyle,
+                                    fontSize: "11.5px",
+                                    color: "#64748b",
+                                    marginTop: "3px",
+                                    overflowWrap: "anywhere",
+                                }}
+                            >
                                 {photo.primary_rel_path}
                             </div>
                         </div>
@@ -438,12 +970,36 @@ function PhotoLightbox({
                         </button>
                     </div>
 
-                    <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+                    <div
+                        style={{
+                            display: "flex",
+                            gap: "6px",
+                            flexWrap: "wrap",
+                            alignItems: "center",
+                        }}
+                    >
                         <StatusBadge value={photo.status} />
                         {photo.formats.map((f) => (
                             <StatusBadge key={f} value="excluded" label={f} />
                         ))}
-                        {photo.has_gps && <StatusBadge value="exif" label="GPS" />}
+                        {photo.has_gps && (
+                            <StatusBadge value="exif" label="GPS" />
+                        )}
+                        {photo.previewable && (
+                            <a
+                                href={getPhotoPreviewUrl(photo.id, "full")}
+                                target="_blank"
+                                rel="noreferrer"
+                                style={{
+                                    color: "#475569",
+                                    fontWeight: 600,
+                                    fontSize: "12px",
+                                    textDecoration: "none",
+                                }}
+                            >
+                                Full Original ↗
+                            </a>
+                        )}
                         <a
                             href={`#/database/photos/${photo.id}`}
                             onClick={onClose}
@@ -468,7 +1024,9 @@ function PhotoLightbox({
                     >
                         <dt style={{ color: "#64748b" }}>Captured</dt>
                         <dd style={{ margin: 0 }}>
-                            {photo.captured_at ? formatTimestamp(photo.captured_at) : "—"}
+                            {photo.captured_at
+                                ? formatTimestamp(photo.captured_at)
+                                : "—"}
                         </dd>
                         <dt style={{ color: "#64748b" }}>Camera</dt>
                         <dd style={{ margin: 0 }}>
@@ -477,7 +1035,9 @@ function PhotoLightbox({
                         {photo.lens_model && (
                             <>
                                 <dt style={{ color: "#64748b" }}>Lens</dt>
-                                <dd style={{ margin: 0 }}>{photo.lens_model}</dd>
+                                <dd style={{ margin: 0 }}>
+                                    {photo.lens_model}
+                                </dd>
                             </>
                         )}
                         {photo.width && photo.height && (
@@ -493,9 +1053,32 @@ function PhotoLightbox({
                             photo.gps_longitude !== null && (
                                 <>
                                     <dt style={{ color: "#64748b" }}>GPS</dt>
-                                    <dd style={{ margin: 0, ...monoStyle }}>
-                                        {photo.gps_latitude.toFixed(5)},{" "}
-                                        {photo.gps_longitude.toFixed(5)}
+                                    <dd
+                                        style={{
+                                            margin: 0,
+                                            display: "flex",
+                                            alignItems: "center",
+                                            gap: "8px",
+                                            flexWrap: "wrap",
+                                        }}
+                                    >
+                                        <span style={monoStyle}>
+                                            {photo.gps_latitude.toFixed(5)},{" "}
+                                            {photo.gps_longitude.toFixed(5)}
+                                        </span>
+                                        <a
+                                            href={`https://www.openstreetmap.org/?mlat=${photo.gps_latitude}&mlon=${photo.gps_longitude}#map=14/${photo.gps_latitude}/${photo.gps_longitude}`}
+                                            target="_blank"
+                                            rel="noreferrer"
+                                            style={{
+                                                color: "#1d4ed8",
+                                                fontWeight: 600,
+                                                fontSize: "12px",
+                                                textDecoration: "none",
+                                            }}
+                                        >
+                                            Open Map ↗
+                                        </a>
                                     </dd>
                                 </>
                             )}
@@ -508,11 +1091,32 @@ function PhotoLightbox({
                     )}
 
                     {/* Tags */}
-                    <div style={{ borderTop: "1px solid #e2e8f0", paddingTop: "10px" }}>
-                        <strong style={{ fontSize: "12px", color: "#475569" }}>Tags</strong>
-                        <div style={{ display: "flex", flexWrap: "wrap", gap: "6px", margin: "6px 0" }}>
+                    <div
+                        style={{
+                            borderTop: "1px solid #e2e8f0",
+                            paddingTop: "10px",
+                        }}
+                    >
+                        <strong style={{ fontSize: "12px", color: "#475569" }}>
+                            Tags
+                        </strong>
+                        <div
+                            style={{
+                                display: "flex",
+                                flexWrap: "wrap",
+                                gap: "6px",
+                                margin: "6px 0",
+                            }}
+                        >
                             {photo.tags.length === 0 && (
-                                <span style={{ color: "#94a3b8", fontSize: "12px" }}>None</span>
+                                <span
+                                    style={{
+                                        color: "#94a3b8",
+                                        fontSize: "12px",
+                                    }}
+                                >
+                                    None
+                                </span>
                             )}
                             {photo.tags.map((tag) => (
                                 <span
@@ -535,7 +1139,10 @@ function PhotoLightbox({
                                         <button
                                             type="button"
                                             onClick={() =>
-                                                void removePhotoTag(photo.id, tag).then(onChanged)
+                                                void removePhotoTag(
+                                                    photo.id,
+                                                    tag,
+                                                ).then(onChanged)
                                             }
                                             style={{
                                                 border: "none",
@@ -551,26 +1158,62 @@ function PhotoLightbox({
                                 </span>
                             ))}
                         </div>
-                        <form onSubmit={(e) => void handleAddTag(e)} style={{ display: "flex", gap: "6px" }}>
+                        <form
+                            onSubmit={(e) => void handleAddTag(e)}
+                            style={{ display: "flex", gap: "6px" }}
+                        >
                             <input
                                 type="text"
                                 placeholder="Add tag…"
                                 value={newTag}
                                 onChange={(e) => setNewTag(e.target.value)}
-                                style={{ ...inputStyle, padding: "5px 8px", flex: 1, fontSize: "12px" }}
+                                style={{
+                                    ...inputStyle,
+                                    padding: "5px 8px",
+                                    flex: 1,
+                                    fontSize: "12px",
+                                }}
                             />
-                            <button type="submit" style={{ ...buttonStyle, padding: "5px 10px", fontSize: "12px" }}>
+                            <button
+                                type="submit"
+                                style={{
+                                    ...buttonStyle,
+                                    padding: "5px 10px",
+                                    fontSize: "12px",
+                                }}
+                            >
                                 Add
                             </button>
                         </form>
                     </div>
 
                     {/* People */}
-                    <div style={{ borderTop: "1px solid #e2e8f0", paddingTop: "10px" }}>
-                        <strong style={{ fontSize: "12px", color: "#475569" }}>People</strong>
-                        <div style={{ display: "flex", flexWrap: "wrap", gap: "6px", margin: "6px 0" }}>
+                    <div
+                        style={{
+                            borderTop: "1px solid #e2e8f0",
+                            paddingTop: "10px",
+                        }}
+                    >
+                        <strong style={{ fontSize: "12px", color: "#475569" }}>
+                            People
+                        </strong>
+                        <div
+                            style={{
+                                display: "flex",
+                                flexWrap: "wrap",
+                                gap: "6px",
+                                margin: "6px 0",
+                            }}
+                        >
                             {photo.people.length === 0 && (
-                                <span style={{ color: "#94a3b8", fontSize: "12px" }}>None</span>
+                                <span
+                                    style={{
+                                        color: "#94a3b8",
+                                        fontSize: "12px",
+                                    }}
+                                >
+                                    None
+                                </span>
                             )}
                             {photo.people.map((person) => (
                                 <span
@@ -592,7 +1235,10 @@ function PhotoLightbox({
                                     <button
                                         type="button"
                                         onClick={() =>
-                                            void removePhotoPerson(photo.id, person).then(onChanged)
+                                            void removePhotoPerson(
+                                                photo.id,
+                                                person,
+                                            ).then(onChanged)
                                         }
                                         style={{
                                             border: "none",
@@ -607,26 +1253,62 @@ function PhotoLightbox({
                                 </span>
                             ))}
                         </div>
-                        <form onSubmit={(e) => void handleAddPerson(e)} style={{ display: "flex", gap: "6px" }}>
+                        <form
+                            onSubmit={(e) => void handleAddPerson(e)}
+                            style={{ display: "flex", gap: "6px" }}
+                        >
                             <input
                                 type="text"
                                 placeholder="Add person…"
                                 value={newPerson}
                                 onChange={(e) => setNewPerson(e.target.value)}
-                                style={{ ...inputStyle, padding: "5px 8px", flex: 1, fontSize: "12px" }}
+                                style={{
+                                    ...inputStyle,
+                                    padding: "5px 8px",
+                                    flex: 1,
+                                    fontSize: "12px",
+                                }}
                             />
-                            <button type="submit" style={{ ...buttonStyle, padding: "5px 10px", fontSize: "12px" }}>
+                            <button
+                                type="submit"
+                                style={{
+                                    ...buttonStyle,
+                                    padding: "5px 10px",
+                                    fontSize: "12px",
+                                }}
+                            >
                                 Add
                             </button>
                         </form>
                     </div>
 
                     {/* Collections */}
-                    <div style={{ borderTop: "1px solid #e2e8f0", paddingTop: "10px" }}>
-                        <strong style={{ fontSize: "12px", color: "#475569" }}>Collections</strong>
-                        <div style={{ display: "flex", flexWrap: "wrap", gap: "6px", margin: "6px 0" }}>
+                    <div
+                        style={{
+                            borderTop: "1px solid #e2e8f0",
+                            paddingTop: "10px",
+                        }}
+                    >
+                        <strong style={{ fontSize: "12px", color: "#475569" }}>
+                            Collections
+                        </strong>
+                        <div
+                            style={{
+                                display: "flex",
+                                flexWrap: "wrap",
+                                gap: "6px",
+                                margin: "6px 0",
+                            }}
+                        >
                             {photo.collections.length === 0 && (
-                                <span style={{ color: "#94a3b8", fontSize: "12px" }}>Not in any collection</span>
+                                <span
+                                    style={{
+                                        color: "#94a3b8",
+                                        fontSize: "12px",
+                                    }}
+                                >
+                                    Not in any collection
+                                </span>
                             )}
                             {photo.collections.map((c) => (
                                 <span
@@ -648,9 +1330,10 @@ function PhotoLightbox({
                                     <button
                                         type="button"
                                         onClick={() =>
-                                            void removePhotoFromCollection(c.id, photo.id).then(
-                                                onChanged,
-                                            )
+                                            void removePhotoFromCollection(
+                                                c.id,
+                                                photo.id,
+                                            ).then(onChanged)
                                         }
                                         style={{
                                             border: "none",
@@ -672,8 +1355,15 @@ function PhotoLightbox({
                             >
                                 <select
                                     value={targetColId}
-                                    onChange={(e) => setTargetColId(e.target.value)}
-                                    style={{ ...inputStyle, padding: "5px 8px", flex: 1, fontSize: "12px" }}
+                                    onChange={(e) =>
+                                        setTargetColId(e.target.value)
+                                    }
+                                    style={{
+                                        ...inputStyle,
+                                        padding: "5px 8px",
+                                        flex: 1,
+                                        fontSize: "12px",
+                                    }}
                                 >
                                     <option value="">Add to collection…</option>
                                     {collections.map((c) => (
@@ -685,7 +1375,11 @@ function PhotoLightbox({
                                 <button
                                     type="submit"
                                     disabled={!targetColId}
-                                    style={{ ...buttonStyle, padding: "5px 10px", fontSize: "12px" }}
+                                    style={{
+                                        ...buttonStyle,
+                                        padding: "5px 10px",
+                                        fontSize: "12px",
+                                    }}
                                 >
                                     Add
                                 </button>

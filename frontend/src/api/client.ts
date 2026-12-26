@@ -159,11 +159,21 @@ export interface ScanJobStatus {
     error: string | null;
 }
 
+export interface ThumbnailCacheStats {
+    path: string;
+    enabled: boolean;
+    format: string;
+    file_count: number;
+    total_bytes: number;
+}
+
 export interface SystemInfo {
     application: string;
     version: string;
     database: string;
     catalog_database?: string | null;
+    catalog_database_size_bytes?: number | null;
+    thumbnail_cache?: ThumbnailCacheStats | null;
     base_path: string;
     static_ui_enabled: boolean;
     running_in_docker?: boolean;
@@ -311,6 +321,22 @@ export async function getSourceFolders(
     );
 }
 
+export function getDatabaseBackupUrl(): string {
+    return `${API_BASE_URL}/api/system/backup/database`;
+}
+
+export function getCurationExportUrl(): string {
+    return `${API_BASE_URL}/api/system/export/curation`;
+}
+
+export async function clearThumbnailCache(): Promise<{
+    removed_files: number;
+    freed_bytes: number;
+    cache: ThumbnailCacheStats;
+}> {
+    return request("/api/system/thumbnails/clear", { method: "POST" });
+}
+
 export async function getSystemInfo(): Promise<SystemInfo> {
     if (FORCE_WASM) {
         return getWasmSystemInfo();
@@ -323,7 +349,7 @@ export async function getUpdateStatus(refresh = false): Promise<UpdateStatus> {
     if (FORCE_WASM) {
         return {
             repo: "kreier/bilder",
-            current_version: "0.7.0",
+            current_version: "0.8.0",
             latest_version: null,
             latest_tag: null,
             release_name: null,

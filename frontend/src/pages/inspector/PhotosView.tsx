@@ -987,7 +987,7 @@ function PhotoDetail({
                     </h3>
                     <p style={{ margin: "0 0 12px", fontSize: "13.5px", color: "#7f1d1d" }}>
                         This Photo shares an exact SHA-256 byte hash with one or more
-                        distinct Photos. Per Phase 2A rules, conflicting Photos are not
+                        distinct Photos. Per catalogue safety rules, conflicting Photos are not
                         silently merged.
                     </p>
                     <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>

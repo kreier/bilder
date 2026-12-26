@@ -13,7 +13,6 @@ import {
     EmptyState,
     ErrorBanner,
     inputStyle,
-    StatusBadge,
 } from "./inspector/shared";
 
 const PAGE_SIZE = 48;
@@ -147,12 +146,9 @@ function Search() {
     return (
         <section>
             <div style={{ marginBottom: "22px" }}>
-                <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                    <h1 style={{ margin: 0, fontSize: "32px", lineHeight: 1.2 }}>
-                        Search
-                    </h1>
-                    <StatusBadge value="classified" label="Stage 5" />
-                </div>
+                <h1 style={{ margin: 0, fontSize: "32px", lineHeight: 1.2 }}>
+                    Search
+                </h1>
                 <p style={{ marginTop: "8px", color: "#64748b", fontSize: "14.5px" }}>
                     Instant catalogue-backed search across date, location, people,
                     tags, format, camera, source, collections, and state — never

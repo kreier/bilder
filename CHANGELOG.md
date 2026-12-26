@@ -4,6 +4,29 @@ All notable changes to Bilder are documented here.
 
 Bilder is in active early development. The changelog records development milestones, architectural freezes, and releases.
 
+## v0.8.0 — Lazy Cached Thumbnails, Full-Archive Scaling, Timeline Graph & Online Backup (2026-12-26)
+
+### Lazy Cached Thumbnails & Fast Gallery Previews
+- Added on-demand sharded disk thumbnail caching in [`src/bilder/thumbnails.py`](src/bilder/thumbnails.py) (`size=thumb` at 400px for grids/Analysis, `size=medium` at 1400px for lightbox, `size=full` for original download) persisted under `<catalog_db_dir>/thumbnails` (or `BILDER_THUMBNAIL_DIR`), keyed by `file_version_id` with EXIF auto-rotation and atomic writes — never touching the read-only NAS.
+- Added Thumbnail Cache size/count reporting and **Clear Cache** (`POST /api/system/thumbnails/clear`) under **System**.
+
+### Full-Archive Performance Scaling (70k+ Photos)
+- Batched SQLite transactions (every 100 items) across [`src/bilder/catalog.py`](src/bilder/catalog.py), [`src/bilder/metadata.py`](src/bilder/metadata.py), and [`src/bilder/scanner_v2.py`](src/bilder/scanner_v2.py) to eliminate per-photo `fsync` overhead during large folder scans and finalization.
+- Added multi-index 4×16-bit band bucketing (exact + 1-bit neighbor probes across both `pHash` and `dHash`) in [`src/bilder/analysis.py`](src/bilder/analysis.py) so visual similarity clustering scales efficiently beyond 70,000 photos on Raspberry Pi 4.
+- Updated [`src/bilder/perceptual.py`](src/bilder/perceptual.py) for Pillow 14 compatibility (`get_flattened_data` with `getdata` fallback).
+
+### Analysis UI Polish, Timeline Column Chart & Gallery Ergonomics
+- Upgraded **Analysis** ([`frontend/src/pages/Analysis.tsx`](frontend/src/pages/Analysis.tsx)) with a **Thumbnail Preview Size** selector (`Small 120px`, `Medium 180px`, `Large 280px`), full wrapping relative paths + dimensions + capture dates under every preview, compact Hamming distance chips, and a single concise explanation note in the filter bar instead of repeating boilerplate on every proposal card.
+- Added an interactive **Photos by Year** column graph to **Timeline** ([`frontend/src/pages/Timeline.tsx`](frontend/src/pages/Timeline.tsx)) with automatic label thinning for 36+ year archives, live hover counts, and a Linear/Log Y-axis scale toggle.
+- Upgraded [`frontend/src/components/PhotoGallery.tsx`](frontend/src/components/PhotoGallery.tsx) with cached thumbnails, lightbox keyboard navigation (`←` / `→` / `Esc`), **Full Original ↗** link, click-to-open OpenStreetMap GPS links, and multi-select bulk actions for Virtual Collections, Tags (`POST /api/photos/bulk/tags`), and People (`POST /api/photos/bulk/people`).
+- Removed obsolete `Stage X` / `Phase X` developer badges and labels from user-facing UI pages.
+
+### Database Size Visibility & Online Catalogue Backup / Export
+- Added live SQLite database file size display (in KB) to **Database** ([`Database.tsx`](frontend/src/pages/Database.tsx), [`DashboardView.tsx`](frontend/src/pages/inspector/DashboardView.tsx)) and **System** ([`System.tsx`](frontend/src/pages/System.tsx)).
+- Added crash-safe online SQLite backup (`GET /api/system/backup/database` via `sqlite3.backup()`) and portable curated-data JSON export (`GET /api/system/export/curation` covering Virtual Collections, Tags, People, Manual Metadata Overrides, and Proposal Decisions) under **System**.
+
+---
+
 ## v0.7.0 — Phase 6 Advanced Analysis, Perceptual Hashing & Proposals (2026-12-26)
 
 ### Architecture & Schema (ADR 0005)

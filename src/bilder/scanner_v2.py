@@ -550,13 +550,13 @@ def scan_catalog(
                         photo_id = int(existing["photo_id"])
 
                         if existing["state"] == "missing":
-                            update_file_state(connection, file_id, "present")
+                            update_file_state(connection, file_id, "present", commit=False)
                             photo_row = connection.execute(
                                 "SELECT status FROM photo WHERE id = ?",
                                 (photo_id,),
                             ).fetchone()
                             if photo_row and photo_row["status"] == "missing":
-                                update_photo_status(connection, photo_id, "active")
+                                update_photo_status(connection, photo_id, "active", commit=False)
                             record_scan_event(
                                 connection,
                                 scan_run_id=scan_run_id,
@@ -565,6 +565,7 @@ def scan_catalog(
                                 entity_id=file_id,
                                 rel_path=rel_path,
                                 details={"photo_id": photo_id},
+                                commit=False,
                             )
                             summary.restored += 1
 
@@ -592,10 +593,13 @@ def scan_catalog(
                                         file_path=full_path,
                                         root_path=root,
                                         filesystem_mtime=mtime_iso,
+                                        commit=False,
                                     )
                                 )
                             summary.unchanged += 1
                             files_processed += 1
+                            if files_processed % 100 == 0:
+                                connection.commit()
                             emit_progress(rel_path)
                             continue
 
@@ -625,6 +629,7 @@ def scan_catalog(
                                 sha256=digest,
                                 size_bytes=size_bytes,
                                 filesystem_mtime=mtime_iso,
+                                commit=False,
                             )
                             summary.metadata_observations += (
                                 extract_and_record_file_metadata(
@@ -636,6 +641,7 @@ def scan_catalog(
                                     file_path=full_path,
                                     root_path=root,
                                     filesystem_mtime=mtime_iso,
+                                    commit=False,
                                 )
                             )
                             record_scan_event(
@@ -651,10 +657,13 @@ def scan_catalog(
                                     "new_version_id": new_ver_id,
                                     "size_bytes": size_bytes,
                                 },
+                                commit=False,
                             )
                             summary.modified += 1
 
                         files_processed += 1
+                        if files_processed % 100 == 0:
+                            connection.commit()
                         emit_progress(rel_path)
                     else:
                         try:
@@ -695,7 +704,6 @@ def scan_catalog(
                                 "UPDATE finding SET state = 'current' WHERE id = ?",
                                 (int(existing_finding["id"]),),
                             )
-                            connection.commit()
                             record_scan_event(
                                 connection,
                                 scan_run_id=scan_run_id,
@@ -703,6 +711,7 @@ def scan_catalog(
                                 entity_type="finding",
                                 entity_id=int(existing_finding["id"]),
                                 rel_path=rel_path,
+                                commit=False,
                             )
                     else:
                         classification = classify_non_photo(full_path)
@@ -721,6 +730,7 @@ def scan_catalog(
                                 "size_bytes": size_bytes,
                                 "filesystem_mtime": mtime_iso,
                             },
+                            commit=False,
                         )
                         record_scan_event(
                             connection,
@@ -733,11 +743,16 @@ def scan_catalog(
                                 "classification": classification,
                                 "size_bytes": size_bytes,
                             },
+                            commit=False,
                         )
                         summary.findings += 1
 
                     files_processed += 1
+                    if files_processed % 100 == 0:
+                        connection.commit()
                     emit_progress(rel_path)
+
+            connection.commit()
 
             # Pass 2: Move detection, Photo association, and Missing reconciliation
             total_pending = len(pending_new_photos)
@@ -797,6 +812,7 @@ def scan_catalog(
                         file_id,
                         new_rel_path=rel_path,
                         new_filename=item["filename"],
+                        commit=False,
                     )
                     record_scan_event(
                         connection,
@@ -810,8 +826,11 @@ def scan_catalog(
                             "new_path": rel_path,
                             "photo_id": photo_id,
                         },
+                        commit=False,
                     )
                     summary.moved += 1
+                    if pending_idx % 100 == 0:
+                        connection.commit()
                     continue
 
                 # 2. New physical File: determine conservative logical Photo association
@@ -822,7 +841,7 @@ def scan_catalog(
                     match_reason = "exact_sha256"
                 elif len(matching_photos) > 1:
                     # Conflicting Photos already share this hash: do NOT silently merge
-                    photo_id = create_photo(connection, status="active")
+                    photo_id = create_photo(connection, status="active", commit=False)
                     match_reason = "hash_conflict_new_photo"
                     summary.conflicts += 1
                     record_scan_event(
@@ -837,6 +856,7 @@ def scan_catalog(
                             "conflicting_photo_ids": [*matching_photos, photo_id],
                             "action": "flagged_for_human_review",
                         },
+                        commit=False,
                     )
                 else:
                     companion_photo_id = _find_raw_jpeg_companion_photo(
@@ -848,7 +868,7 @@ def scan_catalog(
                         photo_id = companion_photo_id
                         match_reason = "raw_jpeg_companion"
                     else:
-                        photo_id = create_photo(connection, status="active")
+                        photo_id = create_photo(connection, status="active", commit=False)
 
                 file_id = create_file(
                     connection,
@@ -857,6 +877,7 @@ def scan_catalog(
                     rel_path=rel_path,
                     filename=item["filename"],
                     state="present",
+                    commit=False,
                 )
                 version_id = create_file_version(
                     connection,
@@ -864,6 +885,7 @@ def scan_catalog(
                     sha256=digest,
                     size_bytes=size_bytes,
                     filesystem_mtime=mtime_iso,
+                    commit=False,
                 )
                 summary.metadata_observations += (
                     extract_and_record_file_metadata(
@@ -875,6 +897,7 @@ def scan_catalog(
                         file_path=item["full_path"],
                         root_path=root,
                         filesystem_mtime=mtime_iso,
+                        commit=False,
                     )
                 )
                 record_scan_event(
@@ -888,6 +911,7 @@ def scan_catalog(
                         "photo_id": photo_id,
                         "match_reason": match_reason,
                     },
+                    commit=False,
                 )
                 record_scan_event(
                     connection,
@@ -900,8 +924,13 @@ def scan_catalog(
                         "file_id": file_id,
                         "size_bytes": size_bytes,
                     },
+                    commit=False,
                 )
                 summary.discovered += 1
+                if pending_idx % 100 == 0:
+                    connection.commit()
+
+            connection.commit()
 
             # 3. Mark truly disappeared Files (and Photos with 0 present Files) missing
             if cancel_event is not None and cancel_event.is_set():
@@ -918,7 +947,7 @@ def scan_catalog(
                     continue
                 photo_id = int(rec["photo_id"])
                 rel_path = str(rec["rel_path"])
-                update_file_state(connection, file_id, "missing")
+                update_file_state(connection, file_id, "missing", commit=False)
                 record_scan_event(
                     connection,
                     scan_run_id=scan_run_id,
@@ -927,6 +956,7 @@ def scan_catalog(
                     entity_id=file_id,
                     rel_path=rel_path,
                     details={"photo_id": photo_id},
+                    commit=False,
                 )
                 affected_photo_ids.add(photo_id)
                 summary.missing += 1
@@ -939,7 +969,7 @@ def scan_catalog(
                     ).fetchone()["count"]
                 )
                 if present_remaining == 0:
-                    update_photo_status(connection, photo_id, "missing")
+                    update_photo_status(connection, photo_id, "missing", commit=False)
                     record_scan_event(
                         connection,
                         scan_run_id=scan_run_id,
@@ -947,6 +977,7 @@ def scan_catalog(
                         entity_type="photo",
                         entity_id=photo_id,
                         details={"reason": "no_present_files_remaining"},
+                        commit=False,
                     )
 
             # 4. Mark disappeared unclassified Findings missing
@@ -956,7 +987,6 @@ def scan_catalog(
                         "UPDATE finding SET state = 'missing' WHERE id = ?",
                         (int(fn["id"]),),
                     )
-                    connection.commit()
                     record_scan_event(
                         connection,
                         scan_run_id=scan_run_id,
@@ -964,8 +994,11 @@ def scan_catalog(
                         entity_type="finding",
                         entity_id=int(fn["id"]),
                         rel_path=rel_path,
+                        commit=False,
                     )
                     summary.findings_missing += 1
+
+            connection.commit()
 
             summary.status = "completed"
             finish_scan_run(

@@ -187,6 +187,104 @@ def _hydrate_photo_briefs(
 # ---------------------------------------------------------------------------
 
 
+def _extract_16bit_bands(value: int) -> tuple[int, int, int, int]:
+    return (
+        (value >> 48) & 0xFFFF,
+        (value >> 32) & 0xFFFF,
+        (value >> 16) & 0xFFFF,
+        value & 0xFFFF,
+    )
+
+
+def _find_similar_pairs(
+    sigs: list[dict[str, Any]],
+    *,
+    max_hamming: int,
+    mih_threshold: int = 3000,
+    cancel_event: threading.Event | None = None,
+) -> list[tuple[int, int, int, int, float]]:
+    """Find visually similar Photo pairs.
+
+    Uses exact all-pairs XOR for small collections (<= mih_threshold) and
+    multi-index 4x16-bit band hashing (exact + 1-bit neighbor probes across
+    both pHash and dHash) for large 70k+ photo archives.
+    """
+
+    n_sigs = len(sigs)
+    if n_sigs < 2:
+        return []
+
+    similar_pairs: list[tuple[int, int, int, int, float]] = []
+    d_thresh = max(0, max_hamming - 2)
+    p_loose = max_hamming + 4
+
+    def _evaluate_pair(i: int, j: int) -> None:
+        a = sigs[i]
+        b = sigs[j]
+        p_dist = (a["phash_int"] ^ b["phash_int"]).bit_count()
+        d_dist = (a["dhash_int"] ^ b["dhash_int"]).bit_count()
+        if p_dist <= max_hamming or (d_dist <= d_thresh and p_dist <= p_loose):
+            _, _, sim = combined_visual_similarity(
+                phash_a=a["phash_hex"],
+                dhash_a=a["dhash_hex"],
+                hist_a=a["hist"],
+                phash_b=b["phash_hex"],
+                dhash_b=b["dhash_hex"],
+                hist_b=b["hist"],
+            )
+            # Guard against visually flat/unrelated solid-color false positives
+            if sim < 0.72:
+                return
+            similar_pairs.append((a["photo_id"], b["photo_id"], p_dist, d_dist, sim))
+
+    if n_sigs <= mih_threshold:
+        for i in range(n_sigs):
+            if cancel_event is not None and cancel_event.is_set():
+                raise AnalysisCancelledError(
+                    "Analysis cancelled during visual similarity clustering."
+                )
+            for j in range(i + 1, n_sigs):
+                _evaluate_pair(i, j)
+        return similar_pairs
+
+    # Multi-index hashing: 4 non-overlapping 16-bit bands on both pHash and dHash
+    p_tables: list[dict[int, list[int]]] = [{}, {}, {}, {}]
+    d_tables: list[dict[int, list[int]]] = [{}, {}, {}, {}]
+    for idx, s in enumerate(sigs):
+        for band, chunk in enumerate(_extract_16bit_bands(s["phash_int"])):
+            p_tables[band].setdefault(chunk, []).append(idx)
+        for band, chunk in enumerate(_extract_16bit_bands(s["dhash_int"])):
+            d_tables[band].setdefault(chunk, []).append(idx)
+
+    probe_flips = max_hamming >= 4
+    bit_masks = tuple(1 << b for b in range(16))
+
+    for i, s in enumerate(sigs):
+        if cancel_event is not None and cancel_event.is_set():
+            raise AnalysisCancelledError(
+                "Analysis cancelled during visual similarity clustering."
+            )
+        candidates: set[int] = set()
+        for tables, h_int in ((p_tables, s["phash_int"]), (d_tables, s["dhash_int"])):
+            for band, chunk in enumerate(_extract_16bit_bands(h_int)):
+                bucket = tables[band].get(chunk)
+                if bucket:
+                    for j in bucket:
+                        if j > i:
+                            candidates.add(j)
+                if probe_flips:
+                    for mask in bit_masks:
+                        nb = tables[band].get(chunk ^ mask)
+                        if nb:
+                            for j in nb:
+                                if j > i:
+                                    candidates.add(j)
+        for j in sorted(candidates):
+            _evaluate_pair(i, j)
+
+    return similar_pairs
+
+
 def _select_analyzable_photo_files(
     connection: sqlite3.Connection,
 ) -> list[dict[str, Any]]:
@@ -353,8 +451,9 @@ def run_analysis(
                 )
                 fingerprinted_new += 1
 
-        if idx == 1 or idx == total_candidates or idx % 10 == 0:
+        if idx == 1 or idx == total_candidates or idx % 50 == 0:
             connection.commit()
+        if idx == 1 or idx == total_candidates or idx % 10 == 0:
             emit(
                 "fingerprinting",
                 f"Computing perceptual hashes ({idx:,} / {total_candidates:,})…",
@@ -416,39 +515,17 @@ def run_analysis(
             }
         )
 
-    # Pairwise visual similarity comparison using fast 64-bit integer XOR + bit_count
-    similar_pairs: list[tuple[int, int, int, int, float]] = []
+    # Visual similarity pair detection (exact for <=3,000 photos; multi-index 16-bit bands for 70k+)
+    similar_pairs = _find_similar_pairs(
+        sigs,
+        max_hamming=max_hamming,
+        cancel_event=cancel_event,
+    )
     adjacency: dict[int, list[tuple[int, int, float]]] = {}
-    n_sigs = len(sigs)
-
-    for i in range(n_sigs):
-        if cancel_event is not None and cancel_event.is_set():
-            raise AnalysisCancelledError("Analysis cancelled during visual similarity clustering.")
-        a = sigs[i]
-        pa_int = a["phash_int"]
-        da_int = a["dhash_int"]
-        for j in range(i + 1, n_sigs):
-            b = sigs[j]
-            p_dist = (pa_int ^ b["phash_int"]).bit_count()
-            d_dist = (da_int ^ b["dhash_int"]).bit_count()
-            if p_dist <= max_hamming or (d_dist <= max(0, max_hamming - 2) and p_dist <= max_hamming + 4):
-                _, _, sim = combined_visual_similarity(
-                    phash_a=a["phash_hex"],
-                    dhash_a=a["dhash_hex"],
-                    hist_a=a["hist"],
-                    phash_b=b["phash_hex"],
-                    dhash_b=b["dhash_hex"],
-                    hist_b=b["hist"],
-                )
-                # Guard against visually flat/unrelated solid-color false positives
-                if sim < 0.72:
-                    continue
-                pid_a = a["photo_id"]
-                pid_b = b["photo_id"]
-                eff_dist = min(p_dist, d_dist)
-                similar_pairs.append((pid_a, pid_b, p_dist, d_dist, sim))
-                adjacency.setdefault(pid_a, []).append((pid_b, eff_dist, sim))
-                adjacency.setdefault(pid_b, []).append((pid_a, eff_dist, sim))
+    for pid_a, pid_b, p_dist, d_dist, sim in similar_pairs:
+        eff_dist = min(p_dist, d_dist)
+        adjacency.setdefault(pid_a, []).append((pid_b, eff_dist, sim))
+        adjacency.setdefault(pid_b, []).append((pid_a, eff_dist, sim))
 
     # Connected components for visual similarity clusters
     visited: set[int] = set()

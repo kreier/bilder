@@ -8,6 +8,7 @@ export interface InspectorDatasetOption {
     description: string;
     available: boolean;
     path: string | null;
+    size_bytes?: number | null;
 }
 
 export interface Phase1DatabaseSummary {
@@ -123,6 +124,7 @@ export interface InspectorCounts {
 export interface InspectorDashboard {
     dataset: string;
     database: string;
+    database_size_bytes?: number | null;
     counts: InspectorCounts;
     latest_scan_run: {
         id: number;
@@ -648,7 +650,7 @@ function buildQuery(params: Record<string, string | number | boolean | undefined
 function guardWasm(): void {
     if (FORCE_WASM) {
         throw new Error(
-            "The Phase 2B Data Inspector requires the self-hosted Bilder FastAPI backend (not available in static GitHub Pages WASM mode).",
+            "The Data Inspector requires the self-hosted Bilder FastAPI backend (not available in static GitHub Pages WASM mode).",
         );
     }
 }
