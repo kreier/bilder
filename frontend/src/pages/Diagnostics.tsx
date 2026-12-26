@@ -33,35 +33,43 @@ function Diagnostics() {
     const [copied, setCopied] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [running, setRunning] = useState(false);
+    const [loadingReport, setLoadingReport] = useState(false);
     const [optimizing, setOptimizing] = useState(false);
     const [optimizeNotice, setOptimizeNotice] = useState<string | null>(null);
 
     const runChecks = useCallback(async () => {
         setRunning(true);
         setError(null);
-        try {
-            const [healthResult, sourceResult, diagResult] = await Promise.all([
-                getHealth(),
-                connectSource(),
-                FORCE_WASM
-                    ? Promise.resolve(null)
-                    : getDiagnosticsExportMarkdown().catch(() => null),
-            ]);
-            setHealth(healthResult);
-            setSource(sourceResult);
-            if (diagResult) {
-                setReport(diagResult.report);
-                setMarkdown(diagResult.markdown);
-            }
-        } catch (err: unknown) {
-            setError(
-                err instanceof Error
-                    ? err.message
-                    : "Diagnostic check failed.",
-            );
-        } finally {
-            setRunning(false);
-        }
+        // Load fast health + source checks immediately so UI renders in milliseconds
+        const fastPromise = Promise.all([getHealth(), connectSource()])
+            .then(([healthResult, sourceResult]) => {
+                setHealth(healthResult);
+                setSource(sourceResult);
+            })
+            .catch((err: unknown) => {
+                setError(
+                    err instanceof Error
+                        ? err.message
+                        : "Diagnostic check failed.",
+                );
+            });
+
+        // Load heavier dbstat & aggregate report independently in parallel
+        const reportPromise = FORCE_WASM
+            ? Promise.resolve()
+            : (() => {
+                  setLoadingReport(true);
+                  return getDiagnosticsExportMarkdown()
+                      .then((diagResult) => {
+                          setReport(diagResult.report);
+                          setMarkdown(diagResult.markdown);
+                      })
+                      .catch(() => {})
+                      .finally(() => setLoadingReport(false));
+              })();
+
+        await Promise.all([fastPromise, reportPromise]);
+        setRunning(false);
     }, []);
 
     useEffect(() => {
@@ -486,6 +494,20 @@ function Diagnostics() {
             )}
 
             {/* Archive Coverage Snapshot */}
+            {!report && loadingReport && !FORCE_WASM && (
+                <div
+                    style={{
+                        ...cardStyle,
+                        marginBottom: "20px",
+                        color: "var(--text-muted)",
+                        fontSize: "13.5px",
+                    }}
+                >
+                    Loading SQLite <code style={monoStyle}>dbstat</code> table
+                    sizes and archive diagnostics…
+                </div>
+            )}
+
             {report && (
                 <div
                     style={{

@@ -393,3 +393,75 @@ def test_preservation_batched_analysis_and_bulk_decide_and_highlights_api(
         assert an_res["total_analyzable_photos"] >= 0
     finally:
         conn2.close()
+
+
+def test_placeholder_lens_filtered_and_missing_or_heif_skips_non_gps_exif_jpg(
+    tmp_path: Path,
+) -> None:
+    db_path = tmp_path / "catalog.db"
+    photo_dir = tmp_path / "photos"
+    photo_dir.mkdir()
+    jpg_file = photo_dir / "old_camera.jpg"
+    jpg_file.write_bytes(b"\xff\xd8\xff\xd9")
+    heic_file = photo_dir / "new_iphone.heic"
+    heic_file.write_bytes(_build_synthetic_heic_bytes())
+
+    conn = connect_catalog(db_path)
+    try:
+        initialize_catalog(conn)
+        root_id = create_scan_root(conn, path=str(photo_dir), label="NAS")
+
+        # Photo 1: old non-GPS camera JPG with EXIF camera + captured_at + placeholder "----" lens
+        p1 = create_photo(conn)
+        f1 = create_file(
+            conn,
+            photo_id=p1,
+            scan_root_id=root_id,
+            rel_path="old_camera.jpg",
+            filename="old_camera.jpg",
+        )
+        create_file_version(
+            conn,
+            file_id=f1,
+            sha256="1" * 64,
+            size_bytes=4,
+            filesystem_mtime="2008-05-01T10:00:00Z",
+        )
+        set_manual_metadata(conn, photo_id=p1, field_name="camera_model", value="PENTAX Optio S")
+        set_manual_metadata(conn, photo_id=p1, field_name="captured_at", value="2008-05-01T10:00:00")
+        set_manual_metadata(conn, photo_id=p1, field_name="lens_model", value="----")
+
+        # Photo 2: HEIC without EXIF yet
+        p2 = create_photo(conn)
+        f2 = create_file(
+            conn,
+            photo_id=p2,
+            scan_root_id=root_id,
+            rel_path="new_iphone.heic",
+            filename="new_iphone.heic",
+        )
+        create_file_version(
+            conn,
+            file_id=f2,
+            sha256="2" * 64,
+            size_bytes=heic_file.stat().st_size,
+            filesystem_mtime="2024-08-15T14:30:00Z",
+        )
+
+        stats = get_archive_statistics(
+            conn,
+            catalog_database_path=db_path,
+            thumbnail_cache_dir=tmp_path / "thumbs",
+        )
+        assert stats["lenses_total_distinct"] == 0
+        assert stats["lenses"] == []
+        assert stats["metadata"]["date_sources"]["camera_or_manual"] == 1
+        assert stats["metadata"]["date_sources"]["undated"] == 1
+
+        # missing_or_heif should skip old_camera.jpg (already has EXIF camera/date) and only process new_iphone.heic
+        bf = backfill_catalog_metadata(conn, scope="missing_or_heif")
+        assert bf["total_candidates"] == 1
+        assert bf["files_processed"] == 1
+        assert bf["gps_gained"] == 1
+    finally:
+        conn.close()

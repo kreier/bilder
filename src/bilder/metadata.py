@@ -613,7 +613,8 @@ def backfill_catalog_metadata(
     """Re-extract EXIF/XMP/GPS headers for cataloged files without re-hashing 150GB+ archives.
 
     Scopes:
-    - 'missing_or_heif': targets HEIC/HEIF/CR3 files plus any photo missing EXIF camera/GPS/date.
+    - 'missing_or_heif': targets HEIC/HEIF/CR3 files plus any photo missing EXIF camera_model
+      or relying only on filesystem mtime for captured_at (skips non-GPS cameras that already have EXIF).
     - 'heif_only': targets only .heic/.heif/.cr3 files.
     - 'all': re-extracts headers for every present File in the catalogue.
     """
@@ -637,6 +638,8 @@ def backfill_catalog_metadata(
             fv.id AS file_version_id,
             fv.filesystem_mtime,
             pm.camera_model,
+            pm.captured_at,
+            json_extract(pm.provenance_json, '$.captured_at.source_type') AS date_source,
             pm.has_gps
         FROM file f
         JOIN scan_root r ON r.id = f.scan_root_id
@@ -665,7 +668,8 @@ def backfill_catalog_metadata(
             if (
                 ext in target_exts
                 or not row["camera_model"]
-                or not int(row["has_gps"] or 0)
+                or not row["captured_at"]
+                or row["date_source"] == "filesystem"
             ):
                 targets.append(row)
 

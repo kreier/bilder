@@ -66,19 +66,39 @@ def normalize_camera_name(raw_name: str) -> str:
     return _WHITESPACE_RE.sub(" ", s).strip() or "Unknown"
 
 
+_PLACEHOLDER_LENS_VALUES = frozenset({"none", "n/a", "na", "unknown", "null"})
+
+
+def _is_placeholder_lens(raw_name: str) -> bool:
+    """Return True for EXIF placeholder lens strings such as '----' or punctuation-only values."""
+
+    cleaned = raw_name.strip()
+    if not cleaned:
+        return True
+    if cleaned.lower() in _PLACEHOLDER_LENS_VALUES:
+        return True
+    return not any(ch.isalnum() for ch in cleaned)
+
+
 def _aggregate_normalized_models(
     rows: list[sqlite3.Row],
     col: str,
     *,
     normalize: bool,
+    filter_placeholder_lens: bool = False,
 ) -> tuple[list[dict[str, Any]], int, int]:
     """Return (sorted_items, distinct_normalized_count, distinct_raw_count)."""
 
-    raw_distinct = len(rows)
+    filtered_rows = (
+        [r for r in rows if not _is_placeholder_lens(str(r[col]))]
+        if filter_placeholder_lens
+        else rows
+    )
+    raw_distinct = len(filtered_rows)
     if not normalize:
         items = [
-            {"name": str(r[col]), "count": int(r["count"]), "raw_names": [str(r[col])]}
-            for r in rows
+            {"name": str(r[col]).strip(), "count": int(r["count"]), "raw_names": [str(r[col])]}
+            for r in filtered_rows
         ]
         items.sort(key=lambda item: (-item["count"], item["name"].lower()))
         return items, len(items), raw_distinct
@@ -86,7 +106,7 @@ def _aggregate_normalized_models(
     totals: dict[str, int] = {}
     display: dict[str, str] = {}
     raw_map: dict[str, list[str]] = {}
-    for r in rows:
+    for r in filtered_rows:
         raw_val = str(r[col])
         cnt = int(r["count"])
         cleaned = normalize_camera_name(raw_val)
@@ -128,7 +148,7 @@ def get_archive_statistics(
     )
     thumb_stats = get_thumbnail_cache_stats(thumbnail_cache_dir)
 
-    # Storage & format breakdown across latest FileVersion of every present File
+    # Storage & format breakdown across latest FileVersion of every present File (single join)
     latest_files = connection.execute(
         """
         SELECT
@@ -137,9 +157,12 @@ def get_archive_statistics(
             fv.size_bytes,
             fv.sha256
         FROM file f
-        JOIN file_version fv ON fv.id = (
-            SELECT MAX(fv2.id) FROM file_version fv2 WHERE fv2.file_id = f.id
-        )
+        JOIN (
+            SELECT file_id, MAX(id) AS max_id
+            FROM file_version
+            GROUP BY file_id
+        ) lv ON lv.file_id = f.id
+        JOIN file_version fv ON fv.id = lv.max_id
         WHERE f.state = 'present'
         """
     ).fetchall()
@@ -221,7 +244,10 @@ def get_archive_statistics(
         """
     ).fetchall()
     lenses_all, lenses_total_distinct, _ = _aggregate_normalized_models(
-        lens_rows, "lens_model", normalize=False
+        lens_rows,
+        "lens_model",
+        normalize=False,
+        filter_placeholder_lens=True,
     )
     lenses = lenses_all[:20]
 
@@ -269,107 +295,77 @@ def get_archive_statistics(
         """
     ).fetchone()
 
-    # Date provenance breakdown (EXIF/XMP/Manual vs Filesystem fallback vs Undated)
-    date_source_counts = {"camera_or_manual": 0, "filesystem_only": 0, "undated": 0}
+    # Date provenance breakdown computed directly in SQLite (avoids pulling 150MB+ JSON into Python)
     active_total = int(counts["photos"]["active"])
-    for r in connection.execute(
+    date_src_row = connection.execute(
         """
-        SELECT pm.captured_at, pm.provenance_json
+        SELECT
+            COALESCE(SUM(CASE
+                WHEN pm.captured_at IS NULL OR pm.captured_at = '' THEN 1 ELSE 0
+            END), 0) AS undated,
+            COALESCE(SUM(CASE
+                WHEN pm.captured_at IS NOT NULL AND pm.captured_at != ''
+                 AND json_extract(pm.provenance_json, '$.captured_at.source_type') = 'filesystem'
+                THEN 1 ELSE 0
+            END), 0) AS filesystem_only,
+            COALESCE(SUM(CASE
+                WHEN pm.captured_at IS NOT NULL AND pm.captured_at != ''
+                 AND COALESCE(json_extract(pm.provenance_json, '$.captured_at.source_type'), '') != 'filesystem'
+                THEN 1 ELSE 0
+            END), 0) AS camera_or_manual
         FROM photo p
         LEFT JOIN photo_metadata pm ON pm.photo_id = p.id
         WHERE p.status = 'active'
         """
-    ).fetchall():
-        if not r["captured_at"]:
-            date_source_counts["undated"] += 1
-            continue
-        src = None
-        if r["provenance_json"]:
-            try:
-                prov = json.loads(r["provenance_json"])
-                src = (prov.get("captured_at") or {}).get("source_type")
-            except json.JSONDecodeError:
-                src = None
-        if src == "filesystem":
-            date_source_counts["filesystem_only"] += 1
-        else:
-            date_source_counts["camera_or_manual"] += 1
+    ).fetchone()
+    date_source_counts = {
+        "camera_or_manual": int(date_src_row["camera_or_manual"] or 0),
+        "filesystem_only": int(date_src_row["filesystem_only"] or 0),
+        "undated": int(date_src_row["undated"] or 0),
+    }
 
-    # EXIF Exposure Distributions (Focal length, ISO, Aperture)
+    # EXIF Exposure Distributions (single SQL aggregation pass over photo_metadata)
+    exp_row = connection.execute(
+        """
+        SELECT
+            COALESCE(SUM(CASE WHEN pm.focal_length_mm > 0 AND pm.focal_length_mm < 24 THEN 1 ELSE 0 END), 0) AS fl_uw,
+            COALESCE(SUM(CASE WHEN pm.focal_length_mm >= 24 AND pm.focal_length_mm <= 35 THEN 1 ELSE 0 END), 0) AS fl_w,
+            COALESCE(SUM(CASE WHEN pm.focal_length_mm > 35 AND pm.focal_length_mm <= 70 THEN 1 ELSE 0 END), 0) AS fl_std,
+            COALESCE(SUM(CASE WHEN pm.focal_length_mm > 70 AND pm.focal_length_mm <= 200 THEN 1 ELSE 0 END), 0) AS fl_tele,
+            COALESCE(SUM(CASE WHEN pm.focal_length_mm > 200 THEN 1 ELSE 0 END), 0) AS fl_stele,
+            COALESCE(SUM(CASE WHEN pm.iso > 0 AND pm.iso <= 200 THEN 1 ELSE 0 END), 0) AS iso_200,
+            COALESCE(SUM(CASE WHEN pm.iso > 200 AND pm.iso <= 800 THEN 1 ELSE 0 END), 0) AS iso_800,
+            COALESCE(SUM(CASE WHEN pm.iso > 800 AND pm.iso <= 3200 THEN 1 ELSE 0 END), 0) AS iso_3200,
+            COALESCE(SUM(CASE WHEN pm.iso > 3200 THEN 1 ELSE 0 END), 0) AS iso_hi,
+            COALESCE(SUM(CASE WHEN pm.aperture_fnumber > 0 AND pm.aperture_fnumber <= 2.8 THEN 1 ELSE 0 END), 0) AS ap_fast,
+            COALESCE(SUM(CASE WHEN pm.aperture_fnumber > 2.8 AND pm.aperture_fnumber <= 5.6 THEN 1 ELSE 0 END), 0) AS ap_mid,
+            COALESCE(SUM(CASE WHEN pm.aperture_fnumber > 5.6 AND pm.aperture_fnumber <= 11.0 THEN 1 ELSE 0 END), 0) AS ap_stop,
+            COALESCE(SUM(CASE WHEN pm.aperture_fnumber > 11.0 THEN 1 ELSE 0 END), 0) AS ap_narrow
+        FROM photo_metadata pm
+        JOIN photo p ON p.id = pm.photo_id
+        WHERE p.status = 'active'
+        """
+    ).fetchone()
+
     focal_buckets = [
-        {"label": "Ultra-wide (<24mm)", "count": 0},
-        {"label": "Wide (24–35mm)", "count": 0},
-        {"label": "Standard (36–70mm)", "count": 0},
-        {"label": "Telephoto (71–200mm)", "count": 0},
-        {"label": "Super-tele (>200mm)", "count": 0},
+        {"label": "Ultra-wide (<24mm)", "count": int(exp_row["fl_uw"])},
+        {"label": "Wide (24–35mm)", "count": int(exp_row["fl_w"])},
+        {"label": "Standard (36–70mm)", "count": int(exp_row["fl_std"])},
+        {"label": "Telephoto (71–200mm)", "count": int(exp_row["fl_tele"])},
+        {"label": "Super-tele (>200mm)", "count": int(exp_row["fl_stele"])},
     ]
-    for r in connection.execute(
-        """
-        SELECT pm.focal_length_mm
-        FROM photo_metadata pm
-        JOIN photo p ON p.id = pm.photo_id
-        WHERE p.status = 'active' AND pm.focal_length_mm IS NOT NULL AND pm.focal_length_mm > 0
-        """
-    ).fetchall():
-        fl = float(r["focal_length_mm"])
-        if fl < 24:
-            focal_buckets[0]["count"] += 1
-        elif fl <= 35:
-            focal_buckets[1]["count"] += 1
-        elif fl <= 70:
-            focal_buckets[2]["count"] += 1
-        elif fl <= 200:
-            focal_buckets[3]["count"] += 1
-        else:
-            focal_buckets[4]["count"] += 1
-
     iso_buckets = [
-        {"label": "ISO ≤ 200", "count": 0},
-        {"label": "ISO 201–800", "count": 0},
-        {"label": "ISO 801–3200", "count": 0},
-        {"label": "ISO > 3200", "count": 0},
+        {"label": "ISO ≤ 200", "count": int(exp_row["iso_200"])},
+        {"label": "ISO 201–800", "count": int(exp_row["iso_800"])},
+        {"label": "ISO 801–3200", "count": int(exp_row["iso_3200"])},
+        {"label": "ISO > 3200", "count": int(exp_row["iso_hi"])},
     ]
-    for r in connection.execute(
-        """
-        SELECT pm.iso
-        FROM photo_metadata pm
-        JOIN photo p ON p.id = pm.photo_id
-        WHERE p.status = 'active' AND pm.iso IS NOT NULL AND pm.iso > 0
-        """
-    ).fetchall():
-        iso = int(r["iso"])
-        if iso <= 200:
-            iso_buckets[0]["count"] += 1
-        elif iso <= 800:
-            iso_buckets[1]["count"] += 1
-        elif iso <= 3200:
-            iso_buckets[2]["count"] += 1
-        else:
-            iso_buckets[3]["count"] += 1
-
     aperture_buckets = [
-        {"label": "Fast (≤ f/2.8)", "count": 0},
-        {"label": "Mid (f/2.9–5.6)", "count": 0},
-        {"label": "Stopped down (f/5.7–11)", "count": 0},
-        {"label": "Narrow (> f/11)", "count": 0},
+        {"label": "Fast (≤ f/2.8)", "count": int(exp_row["ap_fast"])},
+        {"label": "Mid (f/2.9–5.6)", "count": int(exp_row["ap_mid"])},
+        {"label": "Stopped down (f/5.7–11)", "count": int(exp_row["ap_stop"])},
+        {"label": "Narrow (> f/11)", "count": int(exp_row["ap_narrow"])},
     ]
-    for r in connection.execute(
-        """
-        SELECT pm.aperture_fnumber
-        FROM photo_metadata pm
-        JOIN photo p ON p.id = pm.photo_id
-        WHERE p.status = 'active' AND pm.aperture_fnumber IS NOT NULL AND pm.aperture_fnumber > 0
-        """
-    ).fetchall():
-        ap = float(r["aperture_fnumber"])
-        if ap <= 2.8:
-            aperture_buckets[0]["count"] += 1
-        elif ap <= 5.6:
-            aperture_buckets[1]["count"] += 1
-        elif ap <= 11.0:
-            aperture_buckets[2]["count"] += 1
-        else:
-            aperture_buckets[3]["count"] += 1
 
     # Curation & Analysis counts
     collections_count = int(connection.execute("SELECT COUNT(*) AS c FROM collection").fetchone()["c"])

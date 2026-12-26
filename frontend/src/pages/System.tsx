@@ -969,7 +969,7 @@ function System() {
                                     }}
                                 >
                                     <option value="missing_or_heif">
-                                        HEIC / CR3 &amp; missing EXIF/GPS (Recommended)
+                                        HEIC / CR3 &amp; missing EXIF camera/date (Recommended)
                                     </option>
                                     <option value="heif_only">
                                         HEIC / HEIF / CR3 files only
