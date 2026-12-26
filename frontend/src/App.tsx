@@ -35,7 +35,7 @@ function App() {
     const [activeSection, setActiveSection] = useState<SectionId>(() =>
         readSectionFromHash(),
     );
-    const [version, setVersion] = useState("0.3.0");
+    const [version, setVersion] = useState("0.3.1");
 
     useEffect(() => {
         const handleHashChange = () => {

@@ -30,6 +30,11 @@ from ..sources import (
     SourceStatus,
     load_source_from_env,
 )
+from ..updater import (
+    UpdateAlreadyPendingError,
+    UpdateManager,
+    UpdateTriggerDisabledError,
+)
 
 
 class EstimateRequest(BaseModel):
@@ -41,6 +46,10 @@ class StartScanRequest(BaseModel):
     path: str = ""
     source_name: str | None = None
     include_hidden: bool = False
+
+
+class UpdateTriggerRequest(BaseModel):
+    target_version: str | None = None
 
 
 load_dotenv(override=False)
@@ -124,6 +133,7 @@ def create_app(
     source_connector: SourceConnector | None = None,
     catalog_database_path: str | Path | None = None,
     synthetic_database_path: str | Path | None = None,
+    update_manager: UpdateManager | None = None,
 ) -> FastAPI:
     """Create and configure the Bilder FastAPI application."""
 
@@ -174,6 +184,11 @@ def create_app(
         database_path=db_path,
         catalog_database_path=resolved_catalog_db,
         source_connector=connector,
+    )
+    updater = (
+        update_manager
+        if update_manager is not None
+        else UpdateManager(state_dir=resolved_catalog_db.parent)
     )
 
     @asynccontextmanager
@@ -542,8 +557,38 @@ def create_app(
             "catalog_database": str(resolved_catalog_db),
             "base_path": effective_base_path or "/",
             "static_ui_enabled": resolved_static_dir is not None,
+            "running_in_docker": updater.in_docker,
+            "update_trigger_enabled": updater.trigger_enabled,
             "source": status.to_dict(),
         }
+
+    @application.get("/api/system/update")
+    def system_update_status(
+        refresh: bool = Query(default=False),
+    ) -> dict[str, Any]:
+        """Return cached or freshly checked release and host-update status."""
+
+        return updater.check(force=refresh)
+
+    @application.post("/api/system/update/check")
+    def system_update_check() -> dict[str, Any]:
+        """Force a live check against GitHub Releases for a newer version."""
+
+        return updater.check(force=True)
+
+    @application.post("/api/system/update/request")
+    def system_update_request(
+        payload: UpdateTriggerRequest | None = None,
+    ) -> dict[str, Any]:
+        """Request a host-side Docker container update via opt-in trigger file."""
+
+        req = payload or UpdateTriggerRequest()
+        try:
+            return updater.request_update(target_version=req.target_version)
+        except UpdateTriggerDisabledError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except UpdateAlreadyPendingError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     if resolved_static_dir is not None:
         static_root = resolved_static_dir.resolve()

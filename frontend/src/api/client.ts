@@ -164,7 +164,34 @@ export interface SystemInfo {
     catalog_database?: string | null;
     base_path: string;
     static_ui_enabled: boolean;
+    running_in_docker?: boolean;
+    update_trigger_enabled?: boolean;
     source: SourceStatus;
+}
+
+export interface UpdateTriggerStatus {
+    state: "idle" | "requested" | "updating" | "completed" | "failed" | string;
+    requested_at: string | null;
+    target_version: string | null;
+    updated_at: string | null;
+    message: string | null;
+}
+
+export interface UpdateStatus {
+    repo: string;
+    current_version: string;
+    latest_version: string | null;
+    latest_tag: string | null;
+    release_name: string | null;
+    release_url: string;
+    published_at: string | null;
+    update_available: boolean;
+    checked_at: string | null;
+    error: string | null;
+    running_in_docker: boolean;
+    trigger_enabled: boolean;
+    trigger: UpdateTriggerStatus;
+    update_command: string;
 }
 
 export interface HealthInfo {
@@ -288,6 +315,63 @@ export async function getSystemInfo(): Promise<SystemInfo> {
     }
 
     return request<SystemInfo>("/api/system");
+}
+
+export async function getUpdateStatus(refresh = false): Promise<UpdateStatus> {
+    if (FORCE_WASM) {
+        return {
+            repo: "kreier/bilder",
+            current_version: "0.3.1",
+            latest_version: null,
+            latest_tag: null,
+            release_name: null,
+            release_url: "https://github.com/kreier/bilder/releases",
+            published_at: null,
+            update_available: false,
+            checked_at: null,
+            error: "Live release checks are available on the self-hosted Bilder backend.",
+            running_in_docker: false,
+            trigger_enabled: false,
+            trigger: {
+                state: "idle",
+                requested_at: null,
+                target_version: null,
+                updated_at: null,
+                message: null,
+            },
+            update_command: "./scripts/update-docker.sh",
+        };
+    }
+
+    return request<UpdateStatus>(
+        refresh ? "/api/system/update?refresh=true" : "/api/system/update",
+    );
+}
+
+export async function checkForUpdates(): Promise<UpdateStatus> {
+    if (FORCE_WASM) {
+        return getUpdateStatus(false);
+    }
+
+    return request<UpdateStatus>("/api/system/update/check", {
+        method: "POST",
+    });
+}
+
+export async function requestContainerUpdate(
+    targetVersion?: string,
+): Promise<UpdateStatus> {
+    if (FORCE_WASM) {
+        throw new Error(
+            "Container updates are only available on the self-hosted Bilder backend.",
+        );
+    }
+
+    return request<UpdateStatus>("/api/system/update/request", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ target_version: targetVersion ?? null }),
+    });
 }
 
 export async function getEstimateStatus(

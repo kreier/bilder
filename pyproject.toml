@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "bilder"
-version = "0.3.0"
+version = "0.3.1"
 description = "Preservation-first photo catalogue"
 requires-python = ">=3.11"
 dependencies = [

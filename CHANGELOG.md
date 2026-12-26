@@ -4,6 +4,20 @@ All notable changes to Bilder are documented here.
 
 Bilder is in active early development. The changelog records development milestones, architectural freezes, and releases.
 
+## v0.3.1 — Docker Update Workflow, System Update UI & GHCR Cleanup (2026-12-26)
+
+### In-App Update Checker & Safe Pi4 Docker Updater
+- Added [`src/bilder/updater.py`](src/bilder/updater.py) and FastAPI endpoints (`GET /api/system/update`, `POST /api/system/update/check`, `POST /api/system/update/request`) checking GitHub Releases with 15-minute caching and SemVer comparison.
+- Added a **Version & Updates** card to **System** ([`frontend/src/pages/System.tsx`](frontend/src/pages/System.tsx)) showing installed vs. latest release, one-click **Check for Updates**, copyable host update commands, and an opt-in **Update Container** button when `BILDER_ENABLE_UPDATE_TRIGGER=true`.
+- Added [`scripts/update-docker.sh`](scripts/update-docker.sh) for Raspberry Pi 4 Docker hosts — works standalone over SSH or via cron/systemd `--check-trigger` (watching `.update-request.json` in `/data/db`, backing up `catalog.db`, pulling & recreating `bilder`, verifying `/api/health`, and pruning dangling images without ever mounting `docker.sock` inside the container).
+
+### Multi-Arch-Safe GHCR Package Cleanup
+- Added [`scripts/cleanup-ghcr.py`](scripts/cleanup-ghcr.py) to prune stale `sha-*`-only tags and orphaned untagged GHCR package versions while inspecting OCI manifest indexes to preserve all child platform manifests (`linux/amd64`, `linux/arm64`) referenced by kept releases.
+- Updated [`.github/workflows/docker.yml`](.github/workflows/docker.yml) to build and publish Docker images once per `v*` release tag (with `provenance: false`, `sbom: false`, and clean SemVer + `latest` tags) and automatically run the `cleanup-ghcr` job after each release.
+- Added automated tests in [`tests/test_updater.py`](tests/test_updater.py).
+
+---
+
 ## v0.3.0 — Phase 2B Data Inspector & Phase 2C Deterministic Catalogue Scanner (2026-12-26)
 
 ### Phase 2C Deterministic Catalogue Scanner (`catalog.db`)
