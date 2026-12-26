@@ -34,7 +34,197 @@ const MONTH_NAMES: Record<string, string> = {
     "12": "December",
 };
 
+const MONTH_SHORT: Record<string, string> = {
+    "01": "Jan",
+    "02": "Feb",
+    "03": "Mar",
+    "04": "Apr",
+    "05": "May",
+    "06": "Jun",
+    "07": "Jul",
+    "08": "Aug",
+    "09": "Sep",
+    "10": "Oct",
+    "11": "Nov",
+    "12": "Dec",
+};
+
+const ALL_MONTH_KEYS = [
+    "01",
+    "02",
+    "03",
+    "04",
+    "05",
+    "06",
+    "07",
+    "08",
+    "09",
+    "10",
+    "11",
+    "12",
+] as const;
+
 const PAGE_SIZE = 48;
+
+function MonthColumnChart({
+    yearBucket,
+    selectedMonth,
+    onSelectMonth,
+}: {
+    yearBucket: TimelineYearBucket;
+    selectedMonth: string;
+    onSelectMonth: (month: string) => void;
+}) {
+    const countMap = new Map(
+        yearBucket.months.map((m) => [m.month, m.count]),
+    );
+    const maxCount = Math.max(
+        1,
+        ...yearBucket.months.map((m) => m.count),
+    );
+
+    return (
+        <div
+            style={{
+                paddingTop: "10px",
+                borderTop: "1px solid #f1f5f9",
+                display: "flex",
+                flexDirection: "column",
+                gap: "8px",
+            }}
+        >
+            <div
+                style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    gap: "8px",
+                    flexWrap: "wrap",
+                    fontSize: "12px",
+                    color: "#475569",
+                }}
+            >
+                <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                    <strong style={{ color: "#0f172a" }}>
+                        {yearBucket.year} by Month
+                    </strong>
+                    <button
+                        type="button"
+                        className={
+                            !selectedMonth
+                                ? "bilder-inspector-tab is-active"
+                                : "bilder-inspector-tab"
+                        }
+                        onClick={() => onSelectMonth("")}
+                    >
+                        All of {yearBucket.year} (
+                        {yearBucket.count.toLocaleString()})
+                    </button>
+                </div>
+                <span style={{ fontSize: "11.5px", color: "#94a3b8" }}>
+                    Click a month bar to filter
+                </span>
+            </div>
+
+            <div
+                style={{
+                    display: "grid",
+                    gridTemplateColumns: "repeat(12, minmax(0, 1fr))",
+                    gap: "6px",
+                    alignItems: "end",
+                    height: "74px",
+                    padding: "4px 2px 0",
+                    borderBottom: "1px solid #e2e8f0",
+                }}
+            >
+                {ALL_MONTH_KEYS.map((mk) => {
+                    const count = countMap.get(mk) ?? 0;
+                    const isSelected = selectedMonth === mk;
+                    const pct = count > 0 ? (count / maxCount) * 100 : 0;
+                    return (
+                        <button
+                            key={mk}
+                            type="button"
+                            disabled={count === 0}
+                            title={`${MONTH_NAMES[mk]} ${yearBucket.year}: ${count.toLocaleString()} photo(s)`}
+                            onClick={() => onSelectMonth(isSelected ? "" : mk)}
+                            style={{
+                                height: "100%",
+                                border: "none",
+                                padding: 0,
+                                background: "transparent",
+                                display: "flex",
+                                flexDirection: "column",
+                                justifyContent: "flex-end",
+                                alignItems: "center",
+                                cursor: count > 0 ? "pointer" : "default",
+                            }}
+                        >
+                            {count > 0 && (
+                                <span
+                                    style={{
+                                        fontSize: "10px",
+                                        color: isSelected
+                                            ? "#1d4ed8"
+                                            : "#64748b",
+                                        fontWeight: isSelected ? 700 : 500,
+                                        marginBottom: "2px",
+                                    }}
+                                >
+                                    {count >= 1000
+                                        ? `${(count / 1000).toFixed(1)}k`
+                                        : count}
+                                </span>
+                            )}
+                            <div
+                                style={{
+                                    width: "100%",
+                                    maxWidth: "42px",
+                                    height:
+                                        count > 0
+                                            ? `${Math.max(8, pct * 0.72)}%`
+                                            : "2px",
+                                    borderRadius: "4px 4px 0 0",
+                                    background:
+                                        count === 0
+                                            ? "#e2e8f0"
+                                            : isSelected
+                                              ? "#0f766e"
+                                              : "#5eead4",
+                                }}
+                            />
+                        </button>
+                    );
+                })}
+            </div>
+            <div
+                style={{
+                    display: "grid",
+                    gridTemplateColumns: "repeat(12, minmax(0, 1fr))",
+                    gap: "6px",
+                    textAlign: "center",
+                    fontSize: "11px",
+                    color: "#64748b",
+                }}
+            >
+                {ALL_MONTH_KEYS.map((mk) => {
+                    const isSelected = selectedMonth === mk;
+                    return (
+                        <div
+                            key={mk}
+                            style={{
+                                fontWeight: isSelected ? 700 : 500,
+                                color: isSelected ? "#0f766e" : "#64748b",
+                            }}
+                        >
+                            {MONTH_SHORT[mk]}
+                        </div>
+                    );
+                })}
+            </div>
+        </div>
+    );
+}
 
 function YearColumnChart({
     years,
@@ -289,6 +479,7 @@ function Timeline() {
     const [selectedMonth, setSelectedMonth] = useState<string>("");
     const [showUndated, setShowUndated] = useState(false);
     const [offset, setOffset] = useState(0);
+    const [pageInput, setPageInput] = useState("1");
     const [reloadTick, setReloadTick] = useState(0);
     const [results, setResults] = useState<SearchResponse | null>(null);
     const [error, setError] = useState<string | null>(null);
@@ -359,6 +550,7 @@ function Timeline() {
         setSelectedMonth("");
         setShowUndated(false);
         setOffset(0);
+        setPageInput("1");
     };
 
     return (
@@ -492,59 +684,15 @@ function Timeline() {
                         </div>
 
                         {activeYearBucket && !showUndated && (
-                            <div
-                                style={{
-                                    display: "flex",
-                                    gap: "6px",
-                                    flexWrap: "wrap",
-                                    alignItems: "center",
-                                    paddingTop: "8px",
-                                    borderTop: "1px solid #f1f5f9",
+                            <MonthColumnChart
+                                yearBucket={activeYearBucket}
+                                selectedMonth={selectedMonth}
+                                onSelectMonth={(m) => {
+                                    setSelectedMonth(m);
+                                    setOffset(0);
+                                    setPageInput("1");
                                 }}
-                            >
-                                <span
-                                    style={{
-                                        fontSize: "12px",
-                                        fontWeight: 700,
-                                        color: "#64748b",
-                                        textTransform: "uppercase",
-                                        marginRight: "4px",
-                                    }}
-                                >
-                                    Month
-                                </span>
-                                <button
-                                    type="button"
-                                    className={
-                                        !selectedMonth
-                                            ? "bilder-inspector-tab is-active"
-                                            : "bilder-inspector-tab"
-                                    }
-                                    onClick={() => {
-                                        setSelectedMonth("");
-                                        setOffset(0);
-                                    }}
-                                >
-                                    All of {activeYearBucket.year}
-                                </button>
-                                {activeYearBucket.months.map((m) => (
-                                    <button
-                                        key={m.month}
-                                        type="button"
-                                        className={
-                                            selectedMonth === m.month
-                                                ? "bilder-inspector-tab is-active"
-                                                : "bilder-inspector-tab"
-                                        }
-                                        onClick={() => {
-                                            setSelectedMonth(m.month);
-                                            setOffset(0);
-                                        }}
-                                    >
-                                        {MONTH_NAMES[m.month] ?? m.month} ({m.count})
-                                    </button>
-                                ))}
-                            </div>
+                            />
                         )}
                     </div>
 
@@ -570,32 +718,102 @@ function Timeline() {
                                     — <strong>{results.total.toLocaleString()}</strong>{" "}
                                     photo(s)
                                 </span>
-                                {results.total > PAGE_SIZE && (
-                                    <div style={{ display: "flex", gap: "8px" }}>
-                                        <button
-                                            type="button"
-                                            disabled={offset === 0}
-                                            onClick={() =>
-                                                setOffset((o) =>
-                                                    Math.max(0, o - PAGE_SIZE),
-                                                )
-                                            }
-                                            style={buttonStyle}
-                                        >
-                                            ← Previous
-                                        </button>
-                                        <button
-                                            type="button"
-                                            disabled={offset + PAGE_SIZE >= results.total}
-                                            onClick={() =>
-                                                setOffset((o) => o + PAGE_SIZE)
-                                            }
-                                            style={buttonStyle}
-                                        >
-                                            Next →
-                                        </button>
-                                    </div>
-                                )}
+                                {results.total > PAGE_SIZE &&
+                                    (() => {
+                                        const totalPages = Math.max(
+                                            1,
+                                            Math.ceil(
+                                                results.total / PAGE_SIZE,
+                                            ),
+                                        );
+                                        const currentPage =
+                                            Math.floor(offset / PAGE_SIZE) + 1;
+                                        const jumpTo = (p: number) => {
+                                            const clamped = Math.min(
+                                                totalPages,
+                                                Math.max(1, p),
+                                            );
+                                            setOffset(
+                                                (clamped - 1) * PAGE_SIZE,
+                                            );
+                                            setPageInput(String(clamped));
+                                        };
+                                        return (
+                                            <div
+                                                style={{
+                                                    display: "flex",
+                                                    gap: "8px",
+                                                    alignItems: "center",
+                                                    flexWrap: "wrap",
+                                                }}
+                                            >
+                                                <button
+                                                    type="button"
+                                                    disabled={offset === 0}
+                                                    onClick={() =>
+                                                        jumpTo(currentPage - 1)
+                                                    }
+                                                    style={buttonStyle}
+                                                >
+                                                    ← Previous
+                                                </button>
+                                                <form
+                                                    onSubmit={(e) => {
+                                                        e.preventDefault();
+                                                        const n =
+                                                            Number(pageInput);
+                                                        if (
+                                                            Number.isInteger(n)
+                                                        ) {
+                                                            jumpTo(n);
+                                                        }
+                                                    }}
+                                                    style={{
+                                                        display: "inline-flex",
+                                                        alignItems: "center",
+                                                        gap: "5px",
+                                                        fontSize: "13px",
+                                                    }}
+                                                >
+                                                    <span>Page</span>
+                                                    <input
+                                                        type="number"
+                                                        min={1}
+                                                        max={totalPages}
+                                                        value={pageInput}
+                                                        onChange={(e) =>
+                                                            setPageInput(
+                                                                e.target.value,
+                                                            )
+                                                        }
+                                                        style={{
+                                                            ...inputStyle,
+                                                            width: "62px",
+                                                            padding: "5px 8px",
+                                                            fontSize: "13px",
+                                                        }}
+                                                    />
+                                                    <span>
+                                                        /{" "}
+                                                        {totalPages.toLocaleString()}
+                                                    </span>
+                                                </form>
+                                                <button
+                                                    type="button"
+                                                    disabled={
+                                                        currentPage >=
+                                                        totalPages
+                                                    }
+                                                    onClick={() =>
+                                                        jumpTo(currentPage + 1)
+                                                    }
+                                                    style={buttonStyle}
+                                                >
+                                                    Next →
+                                                </button>
+                                            </div>
+                                        );
+                                    })()}
                             </div>
 
                             {results.photos.length === 0 ? (

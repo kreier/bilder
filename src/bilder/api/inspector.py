@@ -191,32 +191,39 @@ def create_inspector_router(
             and synthetic_database_path.is_file()
             else None
         )
+        enable_synthetic_demo = (
+            os.environ.get("BILDER_ENABLE_SYNTHETIC_DEMO", "").strip().lower()
+            in {"1", "true", "yes", "on"}
+        )
 
-        datasets = [
-            {
-                "id": "catalog",
-                "label": "Live Catalogue",
-                "description": (
-                    f"Clean ADR 0001 SQLite catalogue ({configured}) populated by your scans."
-                    if configured is not None
-                    else "Not configured yet."
-                ),
-                "available": configured is not None,
-                "path": str(configured) if configured is not None else None,
-                "size_bytes": catalog_size,
-            },
-            {
-                "id": "synthetic",
-                "label": "Synthetic Test Fixture (11 Scenarios — Demo)",
-                "description": (
-                    "Built-in synthetic demo dataset (September 2026 test scenarios "
-                    "from docs/test-scenarios.md — not your real photos)."
-                ),
-                "available": True,
-                "path": "built-in synthetic fixture",
-                "size_bytes": synthetic_size,
-            },
-        ]
+        datasets: list[dict[str, Any]] = []
+        if configured is not None:
+            datasets.append(
+                {
+                    "id": "catalog",
+                    "label": "Live Catalogue",
+                    "description": (
+                        f"Clean ADR 0001 SQLite catalogue ({configured}) populated by your scans."
+                    ),
+                    "available": True,
+                    "path": str(configured),
+                    "size_bytes": catalog_size,
+                }
+            )
+        if configured is None or enable_synthetic_demo:
+            datasets.append(
+                {
+                    "id": "synthetic",
+                    "label": "Synthetic Test Fixture (11 Scenarios — Demo)",
+                    "description": (
+                        "Built-in synthetic demo dataset (test scenarios "
+                        "from docs/test-scenarios.md — not your real photos)."
+                    ),
+                    "available": True,
+                    "path": "built-in synthetic fixture",
+                    "size_bytes": synthetic_size,
+                }
+            )
 
         return {
             "read_only": True,

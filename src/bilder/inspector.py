@@ -2292,8 +2292,114 @@ def list_scan_events(
 # ---------------------------------------------------------------------------
 
 
+def _inspect_database_structure(connection: sqlite3.Connection) -> dict[str, Any]:
+    """Return SQLite engine stats and per-table row/index/byte breakdown."""
+
+    page_size = int(connection.execute("PRAGMA page_size").fetchone()[0])
+    page_count = int(connection.execute("PRAGMA page_count").fetchone()[0])
+    freelist_count = int(connection.execute("PRAGMA freelist_count").fetchone()[0])
+    journal_mode = str(connection.execute("PRAGMA journal_mode").fetchone()[0])
+
+    # Optional per-object byte sizes via SQLite's built-in dbstat virtual table
+    dbstat_bytes: dict[str, int] = {}
+    dbstat_available = False
+    try:
+        for r in connection.execute(
+            "SELECT name, SUM(pgsize) AS bytes FROM dbstat GROUP BY name"
+        ).fetchall():
+            dbstat_bytes[str(r["name"])] = int(r["bytes"] or 0)
+        dbstat_available = True
+    except sqlite3.OperationalError:
+        dbstat_available = False
+
+    table_rows = connection.execute(
+        """
+        SELECT name
+        FROM sqlite_master
+        WHERE type = 'table'
+          AND name NOT LIKE 'sqlite_%'
+        ORDER BY name ASC
+        """
+    ).fetchall()
+
+    indexes_by_table: dict[str, list[str]] = {}
+    for ir in connection.execute(
+        """
+        SELECT name, tbl_name
+        FROM sqlite_master
+        WHERE type = 'index'
+          AND tbl_name NOT LIKE 'sqlite_%'
+        ORDER BY name ASC
+        """
+    ).fetchall():
+        indexes_by_table.setdefault(str(ir["tbl_name"]), []).append(str(ir["name"]))
+
+    tables: list[dict[str, Any]] = []
+    total_rows = 0
+    total_indexes = 0
+
+    for tr in table_rows:
+        tname = str(tr["name"])
+        quoted = '"' + tname.replace('"', '""') + '"'
+        row_count = int(
+            connection.execute(f"SELECT COUNT(*) FROM {quoted}").fetchone()[0]
+        )
+        total_rows += row_count
+
+        cols = [
+            str(cr["name"])
+            for cr in connection.execute(f"PRAGMA table_info({quoted})").fetchall()
+        ]
+        idx_names = indexes_by_table.get(tname, [])
+        total_indexes += len(idx_names)
+
+        if dbstat_available:
+            t_bytes = dbstat_bytes.get(tname, 0)
+            i_bytes = sum(dbstat_bytes.get(ix, 0) for ix in idx_names)
+            tot_bytes: int | None = t_bytes + i_bytes
+        else:
+            t_bytes = None
+            i_bytes = None
+            tot_bytes = None
+
+        tables.append(
+            {
+                "name": tname,
+                "row_count": row_count,
+                "column_count": len(cols),
+                "columns": cols,
+                "index_count": len(idx_names),
+                "table_bytes": t_bytes,
+                "index_bytes": i_bytes,
+                "total_bytes": tot_bytes,
+            }
+        )
+
+    tables.sort(
+        key=lambda t: (
+            -(t["total_bytes"] or 0),
+            -t["row_count"],
+            t["name"],
+        )
+    )
+
+    return {
+        "sqlite_version": sqlite3.sqlite_version,
+        "page_size": page_size,
+        "page_count": page_count,
+        "freelist_count": freelist_count,
+        "allocated_bytes": page_size * page_count,
+        "journal_mode": journal_mode,
+        "dbstat_available": dbstat_available,
+        "table_count": len(tables),
+        "index_count": total_indexes,
+        "total_rows": total_rows,
+        "tables": tables,
+    }
+
+
 def get_configuration_view(connection: sqlite3.Connection) -> dict[str, Any]:
-    """Return current ScanRoot configurations and historical ScanRun config snapshots."""
+    """Return current ScanRoot configurations, historical snapshots, and SQLite schema structure."""
 
     root_rows = connection.execute(
         """
@@ -2368,4 +2474,5 @@ def get_configuration_view(connection: sqlite3.Connection) -> dict[str, Any]:
     return {
         "scan_roots": roots,
         "historical_snapshots": list(snapshots_by_hash.values()),
+        "database_structure": _inspect_database_structure(connection),
     }

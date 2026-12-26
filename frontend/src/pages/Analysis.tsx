@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
+    bulkDecideAnalysisProposals,
     cancelAnalysisJob,
     decideAnalysisProposal,
     findSimilarPhotos,
@@ -178,14 +179,20 @@ function PhotoThumb({
     );
 }
 
+const PROPOSALS_PAGE_SIZE = 50;
+const CLUSTERS_PAGE_SIZE = 30;
+
 function Analysis() {
     const [tab, setTab] = useState<TabId>("proposals");
     const [summary, setSummary] = useState<AnalysisSummary | null>(null);
     const [job, setJob] = useState<AnalysisJobStatus | null>(null);
     const [proposals, setProposals] = useState<AnalysisProposal[]>([]);
     const [proposalsTotal, setProposalsTotal] = useState(0);
+    const [proposalsOffset, setProposalsOffset] = useState(0);
+    const [proposalPageInput, setProposalPageInput] = useState("1");
     const [clusters, setClusters] = useState<AnalysisCluster[]>([]);
     const [clustersTotal, setClustersTotal] = useState(0);
+    const [clustersOffset, setClustersOffset] = useState(0);
 
     const [statusFilter, setStatusFilter] = useState("pending");
     const [typeFilter, setTypeFilter] = useState("");
@@ -193,6 +200,10 @@ function Analysis() {
     const [thumbSize, setThumbSize] = useState<number>(180);
     const [maxHamming, setMaxHamming] = useState(10);
     const [recompute, setRecompute] = useState(false);
+    const [warmThumbnails, setWarmThumbnails] = useState(true);
+
+    const [checkedProposalIds, setCheckedProposalIds] = useState<number[]>([]);
+    const [bulkBusy, setBulkBusy] = useState(false);
 
     const [selectedChoices, setSelectedChoices] = useState<
         Record<number, string>
@@ -218,11 +229,13 @@ function Analysis() {
                 getAnalysisProposals({
                     status: statusFilter || undefined,
                     proposal_type: typeFilter || undefined,
-                    limit: 50,
+                    limit: PROPOSALS_PAGE_SIZE,
+                    offset: proposalsOffset,
                 }),
                 getAnalysisClusters({
                     cluster_type: clusterTypeFilter || undefined,
-                    limit: 40,
+                    limit: CLUSTERS_PAGE_SIZE,
+                    offset: clustersOffset,
                 }),
             ]);
             setSummary(sumData);
@@ -239,7 +252,13 @@ function Analysis() {
                     : "Failed to load analysis state.",
             );
         }
-    }, [statusFilter, typeFilter, clusterTypeFilter]);
+    }, [
+        statusFilter,
+        typeFilter,
+        clusterTypeFilter,
+        proposalsOffset,
+        clustersOffset,
+    ]);
 
     useEffect(() => {
         const timer = window.setTimeout(() => {
@@ -286,6 +305,7 @@ function Analysis() {
             const started = await startAnalysisJob({
                 max_hamming: maxHamming,
                 recompute_signatures: recompute,
+                warm_thumbnails: warmThumbnails,
             });
             setJob(started);
         } catch (err: unknown) {
@@ -294,6 +314,78 @@ function Analysis() {
                     ? err.message
                     : "Could not start analysis.",
             );
+        }
+    };
+
+    const pendingOnPageIds = proposals
+        .filter((p) => p.status === "pending")
+        .map((p) => p.id);
+    const pendingOnPageSet = new Set(pendingOnPageIds);
+    const activeCheckedProposalIds = checkedProposalIds.filter((id) =>
+        pendingOnPageSet.has(id),
+    );
+    const activeCheckedSet = new Set(activeCheckedProposalIds);
+
+    const toggleProposalCheck = (id: number) => {
+        setCheckedProposalIds((prev) =>
+            prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
+        );
+    };
+
+    const handleBulkSelected = async (action: "accept" | "dismiss") => {
+        if (activeCheckedProposalIds.length === 0) return;
+        setBulkBusy(true);
+        setError(null);
+        setFeedback(null);
+        try {
+            const res = await bulkDecideAnalysisProposals({
+                action,
+                proposal_ids: activeCheckedProposalIds,
+            });
+            setCheckedProposalIds([]);
+            setFeedback(
+                `${action === "accept" ? "Accepted" : "Dismissed"} ${res.decided_count.toLocaleString()} selected proposal(s).`,
+            );
+            await loadAll();
+        } catch (err: unknown) {
+            setError(
+                err instanceof Error
+                    ? err.message
+                    : "Bulk proposal action failed.",
+            );
+        } finally {
+            setBulkBusy(false);
+        }
+    };
+
+    const handleAcceptAllExactVisual = async () => {
+        const ok = window.confirm(
+            "Accept all pending Visual Similarity proposals with pHash distance = 0/64?\n\n" +
+                "This records non-destructive visual_variant links in photo_derivation and does NOT modify or delete any files on disk.",
+        );
+        if (!ok) return;
+        setBulkBusy(true);
+        setError(null);
+        setFeedback(null);
+        try {
+            const res = await bulkDecideAnalysisProposals({
+                action: "accept",
+                proposal_type: "visual_duplicate",
+                max_phash_distance: 0,
+            });
+            setCheckedProposalIds([]);
+            setFeedback(
+                `Accepted ${res.decided_count.toLocaleString()} exact visual match proposal(s) (pHash d=0).`,
+            );
+            await loadAll();
+        } catch (err: unknown) {
+            setError(
+                err instanceof Error
+                    ? err.message
+                    : "Bulk exact-match accept failed.",
+            );
+        } finally {
+            setBulkBusy(false);
         }
     };
 
@@ -451,6 +543,26 @@ function Analysis() {
                         >
                             <input
                                 type="checkbox"
+                                checked={warmThumbnails}
+                                onChange={(e) =>
+                                    setWarmThumbnails(e.target.checked)
+                                }
+                                disabled={isRunning}
+                            />
+                            <span>Warm 400px thumbnails</span>
+                        </label>
+
+                        <label
+                            style={{
+                                display: "inline-flex",
+                                alignItems: "center",
+                                gap: "6px",
+                                fontSize: "13px",
+                                color: "#334155",
+                            }}
+                        >
+                            <input
+                                type="checkbox"
                                 checked={recompute}
                                 onChange={(e) => setRecompute(e.target.checked)}
                                 disabled={isRunning}
@@ -542,7 +654,7 @@ function Analysis() {
                         fontSize: "13px",
                     }}
                 >
-                    <div>
+                    <div style={{ flex: "1 1 320px", minWidth: 0 }}>
                         <strong>
                             {job.status === "running"
                                 ? job.phase_detail || "Running analysis…"
@@ -557,6 +669,16 @@ function Analysis() {
                                 <>
                                     {job.photos_processed.toLocaleString()} /{" "}
                                     {job.total_photos.toLocaleString()} photos
+                                    {job.items_per_second !== null &&
+                                    job.items_per_second !== undefined &&
+                                    job.items_per_second > 0
+                                        ? ` · ${job.items_per_second.toFixed(1)} photos/s`
+                                        : ""}
+                                    {job.eta_seconds !== null &&
+                                    job.eta_seconds !== undefined &&
+                                    job.eta_seconds > 0
+                                        ? ` · ETA ~${Math.floor(job.eta_seconds / 60) > 0 ? `${Math.floor(job.eta_seconds / 60)}m ` : ""}${job.eta_seconds % 60}s`
+                                        : ""}
                                     {job.current_photo
                                         ? ` · ${job.current_photo}`
                                         : ""}
@@ -580,10 +702,72 @@ function Analysis() {
                                         job.result.proposals_created ?? 0,
                                     ).toLocaleString()}{" "}
                                     new proposals
+                                    {Number(job.result.thumbnails_warmed ?? 0) >
+                                        0 && (
+                                        <>
+                                            {" "}
+                                            ·{" "}
+                                            {Number(
+                                                job.result.thumbnails_warmed,
+                                            ).toLocaleString()}{" "}
+                                            thumbnails cached
+                                        </>
+                                    )}
                                 </>
                             )}
                             {job.error && <span>{job.error}</span>}
                         </div>
+                        {job.status === "running" &&
+                            job.progress_percent !== null &&
+                            job.progress_percent !== undefined && (
+                                <div
+                                    style={{
+                                        marginTop: "8px",
+                                        display: "flex",
+                                        alignItems: "center",
+                                        gap: "10px",
+                                    }}
+                                >
+                                    <div
+                                        role="progressbar"
+                                        aria-valuenow={Math.round(
+                                            job.progress_percent,
+                                        )}
+                                        aria-valuemin={0}
+                                        aria-valuemax={100}
+                                        style={{
+                                            flex: 1,
+                                            height: "8px",
+                                            borderRadius: "999px",
+                                            background: "#cbd5e1",
+                                            overflow: "hidden",
+                                        }}
+                                    >
+                                        <div
+                                            style={{
+                                                width: `${Math.min(100, Math.max(0, job.progress_percent))}%`,
+                                                height: "100%",
+                                                background: "#2563eb",
+                                                borderRadius: "999px",
+                                                transition: "width 250ms ease",
+                                            }}
+                                        />
+                                    </div>
+                                    <span
+                                        style={{
+                                            fontSize: "12px",
+                                            fontWeight: 700,
+                                            color: "#1e3a8a",
+                                            fontFamily:
+                                                "ui-monospace, SFMono-Regular, Menlo, monospace",
+                                            minWidth: "46px",
+                                            textAlign: "right",
+                                        }}
+                                    >
+                                        {job.progress_percent.toFixed(1)}%
+                                    </span>
+                                </div>
+                            )}
                     </div>
 
                     {isRunning && (
@@ -654,6 +838,13 @@ function Analysis() {
                         value={`${summary.fingerprinted_photos.toLocaleString()} / ${summary.total_active_photos.toLocaleString()}`}
                         sub={`${summary.coverage_percent}% coverage · decoder: ${summary.decoder}`}
                     />
+                    {summary.thumbnail_cache && (
+                        <KpiCard
+                            label="Cached Thumbnails"
+                            value={summary.thumbnail_cache.file_count.toLocaleString()}
+                            sub={`${(summary.thumbnail_cache.total_bytes / (1024 * 1024)).toFixed(1)} MB (${summary.thumbnail_cache.format.toUpperCase()})`}
+                        />
+                    )}
                     <KpiCard
                         label="Pending Proposals"
                         value={(
@@ -738,12 +929,17 @@ function Analysis() {
                             gap: "10px",
                             flexWrap: "wrap",
                             alignItems: "center",
-                            marginBottom: "16px",
+                            marginBottom: "12px",
                         }}
                     >
                         <select
                             value={statusFilter}
-                            onChange={(e) => setStatusFilter(e.target.value)}
+                            onChange={(e) => {
+                                setStatusFilter(e.target.value);
+                                setProposalsOffset(0);
+                                setProposalPageInput("1");
+                                setCheckedProposalIds([]);
+                            }}
                             style={selectStyle}
                         >
                             <option value="pending">Pending Review</option>
@@ -754,7 +950,12 @@ function Analysis() {
 
                         <select
                             value={typeFilter}
-                            onChange={(e) => setTypeFilter(e.target.value)}
+                            onChange={(e) => {
+                                setTypeFilter(e.target.value);
+                                setProposalsOffset(0);
+                                setProposalPageInput("1");
+                                setCheckedProposalIds([]);
+                            }}
                             style={selectStyle}
                         >
                             <option value="">All Proposal Types</option>
@@ -788,7 +989,7 @@ function Analysis() {
                                 border: "1px solid #e2e8f0",
                                 borderRadius: "8px",
                                 padding: "6px 10px",
-                                flex: "1 1 280px",
+                                flex: "1 1 260px",
                             }}
                         >
                             <strong>Note:</strong> Accepting a Visual Similarity
@@ -798,6 +999,253 @@ function Analysis() {
                             deleting files on disk.
                         </span>
                     </div>
+
+                    {/* Bulk Actions + Pagination Strip for Proposals */}
+                    {proposalsTotal > 0 && (
+                        <div
+                            style={{
+                                display: "flex",
+                                justifyContent: "space-between",
+                                alignItems: "center",
+                                gap: "10px",
+                                flexWrap: "wrap",
+                                marginBottom: "14px",
+                                padding: "10px 14px",
+                                borderRadius: "10px",
+                                background: "#f8fafc",
+                                border: "1px solid #e2e8f0",
+                                fontSize: "12.5px",
+                            }}
+                        >
+                            <div
+                                style={{
+                                    display: "flex",
+                                    gap: "8px",
+                                    flexWrap: "wrap",
+                                    alignItems: "center",
+                                }}
+                            >
+                                {pendingOnPageIds.length > 0 && (
+                                    <>
+                                        <button
+                                            type="button"
+                                            disabled={bulkBusy}
+                                            onClick={() =>
+                                                setCheckedProposalIds(
+                                                    pendingOnPageIds,
+                                                )
+                                            }
+                                            style={smallActionBtnStyle}
+                                        >
+                                            Select Page (
+                                            {pendingOnPageIds.length})
+                                        </button>
+                                        {activeCheckedProposalIds.length >
+                                            0 && (
+                                            <>
+                                                <button
+                                                    type="button"
+                                                    disabled={bulkBusy}
+                                                    onClick={() =>
+                                                        setCheckedProposalIds(
+                                                            [],
+                                                        )
+                                                    }
+                                                    style={smallActionBtnStyle}
+                                                >
+                                                    Clear (
+                                                    {
+                                                        activeCheckedProposalIds.length
+                                                    }
+                                                    )
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    disabled={bulkBusy}
+                                                    onClick={() =>
+                                                        void handleBulkSelected(
+                                                            "accept",
+                                                        )
+                                                    }
+                                                    style={{
+                                                        ...smallActionBtnStyle,
+                                                        background: "#16a34a",
+                                                        borderColor: "#16a34a",
+                                                        color: "#ffffff",
+                                                    }}
+                                                >
+                                                    Accept Selected (
+                                                    {
+                                                        activeCheckedProposalIds.length
+                                                    }
+                                                    )
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    disabled={bulkBusy}
+                                                    onClick={() =>
+                                                        void handleBulkSelected(
+                                                            "dismiss",
+                                                        )
+                                                    }
+                                                    style={smallActionBtnStyle}
+                                                >
+                                                    Dismiss Selected
+                                                </button>
+                                            </>
+                                        )}
+                                    </>
+                                )}
+
+                                {(statusFilter === "pending" ||
+                                    statusFilter === "") &&
+                                    (typeFilter === "" ||
+                                        typeFilter === "visual_duplicate") &&
+                                    (summary?.proposals.pending_by_type
+                                        .visual_duplicate ?? 0) > 0 && (
+                                        <button
+                                            type="button"
+                                            disabled={bulkBusy}
+                                            onClick={() =>
+                                                void handleAcceptAllExactVisual()
+                                            }
+                                            style={{
+                                                ...smallActionBtnStyle,
+                                                borderColor: "#86efac",
+                                                background: "#f0fdf4",
+                                                color: "#15803d",
+                                            }}
+                                        >
+                                            Accept All Exact Matches (pHash d=0)
+                                        </button>
+                                    )}
+                            </div>
+
+                            {(() => {
+                                const totalPages = Math.max(
+                                    1,
+                                    Math.ceil(
+                                        proposalsTotal / PROPOSALS_PAGE_SIZE,
+                                    ),
+                                );
+                                const currentPage =
+                                    Math.floor(
+                                        proposalsOffset / PROPOSALS_PAGE_SIZE,
+                                    ) + 1;
+                                const jumpTo = (p: number) => {
+                                    const clamped = Math.min(
+                                        totalPages,
+                                        Math.max(1, p),
+                                    );
+                                    setProposalsOffset(
+                                        (clamped - 1) * PROPOSALS_PAGE_SIZE,
+                                    );
+                                    setProposalPageInput(String(clamped));
+                                    setCheckedProposalIds([]);
+                                };
+                                return (
+                                    <div
+                                        style={{
+                                            display: "flex",
+                                            gap: "8px",
+                                            alignItems: "center",
+                                            flexWrap: "wrap",
+                                            color: "#475569",
+                                        }}
+                                    >
+                                        <span>
+                                            {(
+                                                proposalsOffset + 1
+                                            ).toLocaleString()}
+                                            –
+                                            {Math.min(
+                                                proposalsOffset +
+                                                    proposals.length,
+                                                proposalsTotal,
+                                            ).toLocaleString()}{" "}
+                                            of{" "}
+                                            <strong>
+                                                {proposalsTotal.toLocaleString()}
+                                            </strong>
+                                        </span>
+                                        {totalPages > 1 && (
+                                            <>
+                                                <button
+                                                    type="button"
+                                                    disabled={
+                                                        proposalsOffset === 0
+                                                    }
+                                                    onClick={() =>
+                                                        jumpTo(currentPage - 1)
+                                                    }
+                                                    style={smallActionBtnStyle}
+                                                >
+                                                    ← Prev
+                                                </button>
+                                                <form
+                                                    onSubmit={(e) => {
+                                                        e.preventDefault();
+                                                        const n =
+                                                            Number(
+                                                                proposalPageInput,
+                                                            );
+                                                        if (
+                                                            Number.isInteger(n)
+                                                        ) {
+                                                            jumpTo(n);
+                                                        }
+                                                    }}
+                                                    style={{
+                                                        display: "inline-flex",
+                                                        alignItems: "center",
+                                                        gap: "4px",
+                                                    }}
+                                                >
+                                                    <span>Page</span>
+                                                    <input
+                                                        type="number"
+                                                        min={1}
+                                                        max={totalPages}
+                                                        value={
+                                                            proposalPageInput
+                                                        }
+                                                        onChange={(e) =>
+                                                            setProposalPageInput(
+                                                                e.target.value,
+                                                            )
+                                                        }
+                                                        style={{
+                                                            width: "56px",
+                                                            padding: "3px 6px",
+                                                            borderRadius: "6px",
+                                                            border: "1px solid #cbd5e1",
+                                                            fontSize: "12px",
+                                                        }}
+                                                    />
+                                                    <span>
+                                                        / {totalPages}
+                                                    </span>
+                                                </form>
+                                                <button
+                                                    type="button"
+                                                    disabled={
+                                                        currentPage >=
+                                                        totalPages
+                                                    }
+                                                    onClick={() =>
+                                                        jumpTo(currentPage + 1)
+                                                    }
+                                                    style={smallActionBtnStyle}
+                                                >
+                                                    Next →
+                                                </button>
+                                            </>
+                                        )}
+                                    </div>
+                                );
+                            })()}
+                        </div>
+                    )}
 
                     {proposals.length === 0 ? (
                         <div style={emptyCardStyle}>
@@ -834,7 +1282,16 @@ function Analysis() {
                                         key={prop.id}
                                         style={{
                                             background: "#ffffff",
-                                            border: "1px solid #e2e8f0",
+                                            border: activeCheckedSet.has(
+                                                prop.id,
+                                            )
+                                                ? "1px solid #2563eb"
+                                                : "1px solid #e2e8f0",
+                                            boxShadow: activeCheckedSet.has(
+                                                prop.id,
+                                            )
+                                                ? "0 0 0 2px #dbeafe"
+                                                : undefined,
                                             borderRadius: "12px",
                                             padding: "16px 18px",
                                             display: "flex",
@@ -850,8 +1307,30 @@ function Analysis() {
                                                 flex: 1,
                                                 minWidth: "280px",
                                                 flexWrap: "wrap",
+                                                alignItems: "flex-start",
                                             }}
                                         >
+                                            {prop.status === "pending" && (
+                                                <input
+                                                    type="checkbox"
+                                                    aria-label={`Select proposal #${prop.id}`}
+                                                    checked={activeCheckedSet.has(
+                                                        prop.id,
+                                                    )}
+                                                    onChange={() =>
+                                                        toggleProposalCheck(
+                                                            prop.id,
+                                                        )
+                                                    }
+                                                    style={{
+                                                        width: "18px",
+                                                        height: "18px",
+                                                        marginTop: "4px",
+                                                        cursor: "pointer",
+                                                        accentColor: "#2563eb",
+                                                    }}
+                                                />
+                                            )}
                                             <PhotoThumb
                                                 photo={prop.photo}
                                                 size={thumbSize}
@@ -1114,37 +1593,90 @@ function Analysis() {
                             display: "flex",
                             gap: "10px",
                             flexWrap: "wrap",
+                            alignItems: "center",
+                            justifyContent: "space-between",
                             marginBottom: "16px",
                         }}
                     >
-                        <select
-                            value={clusterTypeFilter}
-                            onChange={(e) =>
-                                setClusterTypeFilter(e.target.value)
-                            }
-                            style={selectStyle}
-                        >
-                            <option value="">All Cluster Types</option>
-                            {Object.entries(CLUSTER_TYPE_LABELS).map(
-                                ([key, label]) => (
-                                    <option key={key} value={key}>
-                                        {label}
-                                    </option>
-                                ),
-                            )}
-                        </select>
-                        <select
-                            aria-label="Cluster thumbnail preview size"
-                            value={thumbSize}
-                            onChange={(e) =>
-                                setThumbSize(Number(e.target.value))
-                            }
-                            style={selectStyle}
-                        >
-                            <option value={120}>Preview: Small (120px)</option>
-                            <option value={180}>Preview: Medium (180px)</option>
-                            <option value={280}>Preview: Large (280px)</option>
-                        </select>
+                        <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
+                            <select
+                                value={clusterTypeFilter}
+                                onChange={(e) => {
+                                    setClusterTypeFilter(e.target.value);
+                                    setClustersOffset(0);
+                                }}
+                                style={selectStyle}
+                            >
+                                <option value="">All Cluster Types</option>
+                                {Object.entries(CLUSTER_TYPE_LABELS).map(
+                                    ([key, label]) => (
+                                        <option key={key} value={key}>
+                                            {label}
+                                        </option>
+                                    ),
+                                )}
+                            </select>
+                            <select
+                                aria-label="Cluster thumbnail preview size"
+                                value={thumbSize}
+                                onChange={(e) =>
+                                    setThumbSize(Number(e.target.value))
+                                }
+                                style={selectStyle}
+                            >
+                                <option value={120}>Preview: Small (120px)</option>
+                                <option value={180}>Preview: Medium (180px)</option>
+                                <option value={280}>Preview: Large (280px)</option>
+                            </select>
+                        </div>
+
+                        {clustersTotal > CLUSTERS_PAGE_SIZE && (
+                            <div
+                                style={{
+                                    display: "flex",
+                                    gap: "8px",
+                                    alignItems: "center",
+                                    fontSize: "12.5px",
+                                    color: "#475569",
+                                }}
+                            >
+                                <span>
+                                    {(clustersOffset + 1).toLocaleString()}–
+                                    {Math.min(
+                                        clustersOffset + clusters.length,
+                                        clustersTotal,
+                                    ).toLocaleString()}{" "}
+                                    of {clustersTotal.toLocaleString()}
+                                </span>
+                                <button
+                                    type="button"
+                                    disabled={clustersOffset === 0}
+                                    onClick={() =>
+                                        setClustersOffset((o) =>
+                                            Math.max(0, o - CLUSTERS_PAGE_SIZE),
+                                        )
+                                    }
+                                    style={smallActionBtnStyle}
+                                >
+                                    ← Prev
+                                </button>
+                                <button
+                                    type="button"
+                                    disabled={
+                                        clustersOffset + CLUSTERS_PAGE_SIZE >=
+                                        clustersTotal
+                                    }
+                                    onClick={() =>
+                                        setClustersOffset(
+                                            (o) => o + CLUSTERS_PAGE_SIZE,
+                                        )
+                                    }
+                                    style={smallActionBtnStyle}
+                                >
+                                    Next →
+                                </button>
+                            </div>
+                        )}
                     </div>
 
                     {clusters.length === 0 ? (
@@ -1496,6 +2028,17 @@ const selectStyle = {
     background: "#ffffff",
     fontSize: "13px",
     color: "#0f172a",
+};
+
+const smallActionBtnStyle = {
+    padding: "5px 10px",
+    borderRadius: "6px",
+    border: "1px solid #cbd5e1",
+    background: "#ffffff",
+    color: "#0f172a",
+    fontSize: "12px",
+    fontWeight: 600,
+    cursor: "pointer",
 };
 
 const badgeStyle = {

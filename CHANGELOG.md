@@ -4,6 +4,28 @@ All notable changes to Bilder are documented here.
 
 Bilder is in active early development. The changelog records development milestones, architectural freezes, and releases.
 
+## v0.9.0 — Live Progress/ETA, Offline GPS Map, RAW Previews, Bulk Proposals & Curation Import (2026-12-26)
+
+### Live Progress Bar, Speed & Adaptive ETA
+- Added sliding-window throughput & ETA tracking (`_RateTracker`) in [`src/bilder/jobs.py`](src/bilder/jobs.py) and exact file/phase totals in [`src/bilder/scanner_v2.py`](src/bilder/scanner_v2.py).
+- Added live progress bars, percentages, `files/s` (`photos/s`), and adaptive ETAs to both **Browse** (Hashing + Finalizing) and **Analysis** banners.
+
+### Embedded RAW Previews & Single-Pass Thumbnail Warming
+- Added pure-Python embedded JPEG preview extractor [`src/bilder/raw_preview.py`](src/bilder/raw_preview.py) supporting `.nef`, `.cr2`, `.arw`, `.dng`, `.orf`, `.rw2`, `.raf`, `.pef`, `.srw`, and `.cr3` via TIFF IFD tags (`0x0201`/`0x0202`) + fallback JPEG stream scanning, integrated with [`src/bilder/thumbnails.py`](src/bilder/thumbnails.py) so RAW-only photos render cached thumbnails cleanly.
+- Added an opt-in **Warm 400px thumbnails** toggle during **Analysis** (`perceptual.py`, `analysis.py`) saving cached grid thumbnails during the same Pillow decode with zero extra NAS reads.
+
+### Analysis Scale-Up, Offline GPS Map, Timeline Month Chart & Disaster-Recovery Import
+- Added **Proposals & Clusters pagination** (with direct page jump), multi-select proposal checkboxes (**Accept Selected** / **Dismiss Selected**), and **Accept All Exact Matches (pHash d=0)** (`POST /api/analysis/proposals/bulk-decide`) to [`frontend/src/pages/Analysis.tsx`](frontend/src/pages/Analysis.tsx).
+- Added an interactive zoomable **Locations & GPS Map** page ([`frontend/src/pages/MapView.tsx`](frontend/src/pages/MapView.tsx), `#/map`, `GET /api/map/clusters`, `GET /api/map/photos`) with drag-to-pan and non-passive mousewheel/double-click Web Mercator slippy OpenStreetMap tiles (`z=2..16`) that never accidentally scroll the page, an **Offline Vector** privacy toggle bundled with Public Domain **Natural Earth 110m** country polygons ([`frontend/src/utils/worldMap.ts`](frontend/src/utils/worldMap.ts), 177 countries with borders, hover country labels, and zero external requests), automatic spatial clustering (`world 8°` → `region 2°` → `local 0.25°` → `street 0.02°`), clickable cluster pins, inline gallery, and opt-in OpenStreetMap links.
+- Added a **SQLite Embedded Structure** inspector under **Database → Configuration** ([`inspector.py`](src/bilder/inspector.py), [`ConfigurationView.tsx`](frontend/src/pages/inspector/ConfigurationView.tsx)) showing SQLite version, page/index stats, and per-table row counts, columns, indexes, and disk KB usage via SQLite `dbstat`, and hid the built-in Synthetic Test Fixture selector from live UI deployments by default (opt-in via `BILDER_ENABLE_SYNTHETIC_DEMO=true`).
+- Added a dedicated **Statistics** page ([`frontend/src/pages/Statistics.tsx`](frontend/src/pages/Statistics.tsx), `#/statistics`, [`src/bilder/statistics.py`](src/bilder/statistics.py), `GET /api/statistics`) with archive/storage totals, SQLite DB size in KB, cached thumbnail coverage (also surfaced on **Analysis**), GPS/metadata/date provenance, Top Cameras & Lenses, File Formats & Storage, Month-of-Year Seasonality, and Focal Length / ISO / Aperture distributions.
+- Updated **Browse** (`_lookup_scanned_paths` in [`src/bilder/api/app.py`](src/bilder/api/app.py)) so scanning the root or any parent folder automatically marks all nested subfolders as `✓ SCANNED` with their exact cataloged file counts.
+- Added a **12-Month Column Bar Chart** to **Timeline** ([`Timeline.tsx`](frontend/src/pages/Timeline.tsx)) and direct **Page Jump** inputs to both **Timeline** and **Search** ([`Search.tsx`](frontend/src/pages/Search.tsx)).
+- Added **Import Curated Data (`.json`)** (`POST /api/system/import/curation`, [`System.tsx`](frontend/src/pages/System.tsx)) matching photos by `sha256` → `rel_path` → `photo_id` to restore Virtual Collections, Tags, People, Manual Metadata Overrides, and Proposal Decisions even after a total catalogue rebuild.
+- Added **Compare Against Older Backup (`.db`)** ([`src/bilder/backup_compare.py`](src/bilder/backup_compare.py), `POST /api/system/compare-backup`, [`System.tsx`](frontend/src/pages/System.tsx)) to audit an older `catalog.db` snapshot read-only against the live archive — reporting added files, moved/deduplicated files, genuinely lost content, SHA-256 byte changes (potential bit-rot), and archive/curation metric deltas.
+
+---
+
 ## v0.8.1 — Major Scanner Finalization Speedup for 74k+ Photo Archives (2026-12-26)
 
 ### Performance Fixes (100×+ Faster Pass 2 Finalization)

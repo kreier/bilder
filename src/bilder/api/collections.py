@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel
 
 from ..catalog import connect_catalog, initialize_catalog
@@ -22,6 +22,8 @@ from ..collections import (
     bulk_add_tag,
     create_collection,
     delete_collection,
+    get_map_clusters,
+    get_map_photos,
     get_search_facets,
     get_timeline_buckets,
     list_collections,
@@ -33,6 +35,7 @@ from ..collections import (
     search_photos,
     update_collection,
 )
+from ..raw_preview import extract_embedded_jpeg
 from ..thumbnails import THUMBNAIL_PRESETS, get_or_create_thumbnail
 
 
@@ -142,6 +145,33 @@ def create_collections_router(
     def api_timeline() -> dict[str, Any]:
         return _run(get_timeline_buckets)
 
+    @router.get("/map/clusters")
+    def api_map_clusters(
+        zoom: str = Query(default="world"),
+    ) -> dict[str, Any]:
+        return _run(lambda conn: get_map_clusters(conn, zoom=zoom))
+
+    @router.get("/map/photos")
+    def api_map_photos(
+        lat_min: float = Query(...),
+        lat_max: float = Query(...),
+        lon_min: float = Query(...),
+        lon_max: float = Query(...),
+        limit: int = Query(default=48, ge=1, le=200),
+        offset: int = Query(default=0, ge=0),
+    ) -> dict[str, Any]:
+        return _run(
+            lambda conn: get_map_photos(
+                conn,
+                lat_min=lat_min,
+                lat_max=lat_max,
+                lon_min=lon_min,
+                lon_max=lon_max,
+                limit=limit,
+                offset=offset,
+            )
+        )
+
     @router.get("/collections")
     def api_list_collections() -> dict[str, Any]:
         return {"collections": _run(list_collections)}
@@ -229,7 +259,7 @@ def create_collections_router(
     def api_photo_preview(
         photo_id: int,
         size: str = Query(default="full"),
-    ) -> FileResponse:
+    ) -> Response:
         if size not in {"full", *THUMBNAIL_PRESETS.keys()}:
             raise HTTPException(
                 status_code=400,
@@ -252,6 +282,19 @@ def create_collections_router(
                     media_type=thumb_media,
                     headers={"Cache-Control": "private, max-age=86400"},
                 )
+
+        if media_type == "image/x-raw-embedded":
+            jpeg_bytes = extract_embedded_jpeg(file_path)
+            if not jpeg_bytes:
+                raise HTTPException(
+                    status_code=415,
+                    detail=f"Photo #{photo_id} RAW file has no extractable embedded JPEG preview.",
+                )
+            return Response(
+                content=jpeg_bytes,
+                media_type="image/jpeg",
+                headers={"Cache-Control": "private, max-age=3600"},
+            )
 
         return FileResponse(
             file_path,

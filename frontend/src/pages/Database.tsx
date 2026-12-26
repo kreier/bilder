@@ -303,7 +303,7 @@ function Database() {
                     </p>
                 </div>
 
-                {meta && (
+                {meta && meta.datasets.length > 1 && (
                     <div
                         style={{
                             display: "flex",

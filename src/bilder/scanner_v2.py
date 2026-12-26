@@ -440,23 +440,39 @@ def scan_catalog(
             status="running",
         )
         files_processed = 0
+        files_total = 0
 
         def emit_progress(
             current_file: str | None,
             *,
             phase: str = "hashing",
             phase_detail: str | None = None,
+            phase_processed: int | None = None,
+            phase_total: int | None = None,
         ) -> None:
             if progress_callback is not None:
+                p_done = (
+                    phase_processed
+                    if phase_processed is not None
+                    else files_processed
+                )
+                p_tot = (
+                    phase_total
+                    if phase_total is not None
+                    else files_total
+                )
                 progress_callback(
                     {
                         "scan_run_id": scan_run_id,
                         "scan_session_id": scan_run_id,
                         "files_processed": files_processed,
+                        "files_total": files_total,
                         "bytes_hashed": summary.bytes_hashed,
                         "current_file": current_file,
                         "phase": phase,
                         "phase_detail": phase_detail,
+                        "phase_processed": p_done,
+                        "phase_total": p_tot,
                     }
                 )
 
@@ -515,6 +531,14 @@ def scan_catalog(
                 include_hidden=include_hidden,
                 follow_symlinks=follow_symlinks,
                 cancel_event=cancel_event,
+            )
+            files_total = len(discovered_entries)
+            emit_progress(
+                None,
+                phase="hashing",
+                phase_detail=f"Starting scan of {files_total:,} files…",
+                phase_processed=0,
+                phase_total=files_total,
             )
 
             # Pre-index all .xmp sidecars in memory so metadata extraction never runs NAS iterdir()/stat()
@@ -789,6 +813,8 @@ def scan_catalog(
                     if total_pending > 0
                     else "Finalizing catalogue…"
                 ),
+                phase_processed=0,
+                phase_total=total_pending,
             )
 
             disappeared_by_sha256: dict[str, list[dict[str, Any]]] = {}
@@ -871,6 +897,8 @@ def scan_catalog(
                         None,
                         phase="finalizing",
                         phase_detail=f"Finalizing catalogue… ({pending_idx:,} / {total_pending:,})",
+                        phase_processed=pending_idx,
+                        phase_total=total_pending,
                     )
                 rel_path = item["rel_path"]
                 digest = item["sha256"]
@@ -1019,6 +1047,8 @@ def scan_catalog(
                 None,
                 phase="finalizing",
                 phase_detail="Finalizing catalogue — reconciling missing files…",
+                phase_processed=total_pending,
+                phase_total=total_pending,
             )
             affected_photo_ids: set[int] = set()
             for rec in disappeared_files:

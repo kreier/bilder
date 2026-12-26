@@ -32,6 +32,13 @@ export interface AnalysisSummary {
         by_status: Record<string, number>;
         pending_by_type: Record<string, number>;
     };
+    thumbnail_cache?: {
+        path: string;
+        enabled: boolean;
+        format: string;
+        file_count: number;
+        total_bytes: number;
+    };
 }
 
 export interface AnalysisJobStatus {
@@ -40,6 +47,9 @@ export interface AnalysisJobStatus {
     phase_detail: string | null;
     photos_processed: number;
     total_photos: number;
+    progress_percent?: number | null;
+    items_per_second?: number | null;
+    eta_seconds?: number | null;
     current_photo: string | null;
     started_at: string | null;
     completed_at: string | null;
@@ -161,6 +171,7 @@ export async function getAnalysisJobStatus(): Promise<AnalysisJobStatus> {
 export async function startAnalysisJob(options?: {
     max_hamming?: number;
     recompute_signatures?: boolean;
+    warm_thumbnails?: boolean;
 }): Promise<AnalysisJobStatus> {
     return apiRequest<AnalysisJobStatus>("/api/analysis/run", {
         method: "POST",
@@ -168,6 +179,7 @@ export async function startAnalysisJob(options?: {
         body: JSON.stringify({
             max_hamming: options?.max_hamming ?? 10,
             recompute_signatures: options?.recompute_signatures ?? false,
+            warm_thumbnails: options?.warm_thumbnails ?? false,
             sync: false,
         }),
     });
@@ -215,6 +227,24 @@ export async function decideAnalysisProposal(
             action,
             chosen_value: chosenValue ?? null,
         }),
+    });
+}
+
+export async function bulkDecideAnalysisProposals(payload: {
+    action: "accept" | "dismiss";
+    proposal_ids?: number[];
+    proposal_type?: string;
+    max_phash_distance?: number;
+}): Promise<{
+    action: string;
+    matched_count: number;
+    decided_count: number;
+    error_count: number;
+}> {
+    return apiRequest("/api/analysis/proposals/bulk-decide", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
     });
 }
 

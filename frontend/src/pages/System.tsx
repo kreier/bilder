@@ -1,17 +1,41 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
     checkForUpdates,
     clearThumbnailCache,
+    compareCatalogBackup,
     FORCE_WASM,
     getCurationExportUrl,
     getDatabaseBackupUrl,
     getSystemInfo,
     getUpdateStatus,
+    importCurationSnapshot,
     requestContainerUpdate,
+    type BackupCompareResult,
     type SystemInfo,
     type UpdateStatus,
 } from "../api/client";
+
+function formatSize(bytes: number): string {
+    const sign = bytes < 0 ? "-" : "";
+    const abs = Math.abs(bytes);
+    if (abs >= 1024 * 1024 * 1024) {
+        return `${sign}${(abs / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+    }
+    if (abs >= 1024 * 1024) {
+        return `${sign}${(abs / (1024 * 1024)).toFixed(2)} MB`;
+    }
+    if (abs >= 1024) {
+        return `${sign}${(abs / 1024).toFixed(1)} KB`;
+    }
+    return `${sign}${abs} B`;
+}
+
+function formatSignedDelta(value: number): string {
+    if (value > 0) return `+${value.toLocaleString()}`;
+    if (value < 0) return value.toLocaleString();
+    return "0";
+}
 
 function System() {
     const [info, setInfo] = useState<SystemInfo | null>(null);
@@ -23,6 +47,16 @@ function System() {
     const [copied, setCopied] = useState(false);
     const [clearingThumbs, setClearingThumbs] = useState(false);
     const [thumbMessage, setThumbMessage] = useState<string | null>(null);
+    const [importingCuration, setImportingCuration] = useState(false);
+    const [importNotice, setImportNotice] = useState<string | null>(null);
+    const [importError, setImportError] = useState<string | null>(null);
+    const importFileRef = useRef<HTMLInputElement | null>(null);
+
+    const [comparingBackup, setComparingBackup] = useState(false);
+    const [compareError, setCompareError] = useState<string | null>(null);
+    const [compareReport, setCompareReport] =
+        useState<BackupCompareResult | null>(null);
+    const compareFileRef = useRef<HTMLInputElement | null>(null);
 
     useEffect(() => {
         let active = true;
@@ -682,7 +716,161 @@ function System() {
                                 >
                                     Export Curated Data (.json)
                                 </a>
+                                <input
+                                    ref={importFileRef}
+                                    type="file"
+                                    accept="application/json,.json"
+                                    style={{ display: "none" }}
+                                    onChange={(e) => {
+                                        const file = e.target.files?.[0];
+                                        e.target.value = "";
+                                        if (!file) return;
+                                        setImportingCuration(true);
+                                        setImportNotice(null);
+                                        setImportError(null);
+                                        file.text()
+                                            .then((txt) => JSON.parse(txt))
+                                            .then((parsed) =>
+                                                importCurationSnapshot(parsed),
+                                            )
+                                            .then((res) => {
+                                                setImportNotice(
+                                                    `Imported: ${res.collections_restored} new collection(s), ${res.collection_links_added} collection link(s), ${res.tags_added} tag(s), ${res.people_added} person link(s), ${res.overrides_applied} override(s), ${res.proposals_updated} proposal decision(s)` +
+                                                        (res.unmatched_refs > 0
+                                                            ? ` (${res.unmatched_refs} photo ref(s) not in this catalogue).`
+                                                            : "."),
+                                                );
+                                            })
+                                            .catch((err: unknown) => {
+                                                setImportError(
+                                                    err instanceof Error
+                                                        ? err.message
+                                                        : "Could not import curation JSON.",
+                                                );
+                                            })
+                                            .finally(() =>
+                                                setImportingCuration(false),
+                                            );
+                                    }}
+                                />
+                                <button
+                                    type="button"
+                                    disabled={importingCuration}
+                                    onClick={() =>
+                                        importFileRef.current?.click()
+                                    }
+                                    style={{
+                                        padding: "9px 16px",
+                                        borderRadius: "8px",
+                                        border: "1px solid #cbd5e1",
+                                        background: "#f8fafc",
+                                        color: "#0f172a",
+                                        fontWeight: 600,
+                                        fontSize: "13.5px",
+                                        cursor: importingCuration
+                                            ? "not-allowed"
+                                            : "pointer",
+                                    }}
+                                >
+                                    {importingCuration
+                                        ? "Importing…"
+                                        : "Import Curated Data (.json)"}
+                                </button>
+                                <input
+                                    ref={compareFileRef}
+                                    type="file"
+                                    accept=".db,.sqlite,.sqlite3,application/x-sqlite3,application/octet-stream"
+                                    style={{ display: "none" }}
+                                    onChange={(e) => {
+                                        const file = e.target.files?.[0];
+                                        e.target.value = "";
+                                        if (!file) return;
+                                        setComparingBackup(true);
+                                        setCompareError(null);
+                                        setCompareReport(null);
+                                        compareCatalogBackup(file)
+                                            .then((res) => {
+                                                setCompareReport(res);
+                                            })
+                                            .catch((err: unknown) => {
+                                                setCompareError(
+                                                    err instanceof Error
+                                                        ? err.message
+                                                        : "Could not compare SQLite backup.",
+                                                );
+                                            })
+                                            .finally(() =>
+                                                setComparingBackup(false),
+                                            );
+                                    }}
+                                />
+                                <button
+                                    type="button"
+                                    disabled={comparingBackup}
+                                    onClick={() =>
+                                        compareFileRef.current?.click()
+                                    }
+                                    style={{
+                                        padding: "9px 16px",
+                                        borderRadius: "8px",
+                                        border: "1px solid #93c5fd",
+                                        background: "#eff6ff",
+                                        color: "#1d4ed8",
+                                        fontWeight: 600,
+                                        fontSize: "13.5px",
+                                        cursor: comparingBackup
+                                            ? "wait"
+                                            : "pointer",
+                                    }}
+                                >
+                                    {comparingBackup
+                                        ? "Comparing Backup…"
+                                        : "Compare Against Older Backup (.db)"}
+                                </button>
                             </div>
+                            {importNotice && (
+                                <p
+                                    style={{
+                                        margin: "12px 0 0",
+                                        fontSize: "13px",
+                                        color: "#047857",
+                                        fontWeight: 600,
+                                    }}
+                                >
+                                    {importNotice}
+                                </p>
+                            )}
+                            {importError && (
+                                <p
+                                    style={{
+                                        margin: "12px 0 0",
+                                        fontSize: "13px",
+                                        color: "#b91c1c",
+                                        fontWeight: 600,
+                                    }}
+                                >
+                                    {importError}
+                                </p>
+                            )}
+                            {compareError && (
+                                <p
+                                    style={{
+                                        margin: "12px 0 0",
+                                        fontSize: "13px",
+                                        color: "#b91c1c",
+                                        fontWeight: 600,
+                                    }}
+                                >
+                                    {compareError}
+                                </p>
+                            )}
+
+                            {compareReport && (
+                                <BackupCompareReportCard
+                                    report={compareReport}
+                                    onClose={() => setCompareReport(null)}
+                                />
+                            )}
                         </section>
                     )}
                 </div>
@@ -692,3 +880,483 @@ function System() {
 }
 
 export default System;
+
+function BackupCompareReportCard({
+    report,
+    onClose,
+}: {
+    report: BackupCompareResult;
+    onClose: () => void;
+}) {
+    const { backup, current, delta, changes } = report;
+    const totalMoved = changes.moved_count + changes.retained_elsewhere_count;
+    const monoFont = "ui-monospace, SFMono-Regular, Menlo, monospace";
+
+    return (
+        <div
+            style={{
+                marginTop: "20px",
+                padding: "18px 20px",
+                borderRadius: "10px",
+                border: "1px solid #cbd5e1",
+                background: "#f8fafc",
+            }}
+        >
+            <div
+                style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "flex-start",
+                    gap: "12px",
+                    flexWrap: "wrap",
+                    marginBottom: "14px",
+                }}
+            >
+                <div>
+                    <h3 style={{ margin: 0, fontSize: "16px", color: "#0f172a" }}>
+                        Read-Only Backup Comparison Report
+                    </h3>
+                    <div
+                        style={{
+                            marginTop: "4px",
+                            fontSize: "12.5px",
+                            color: "#475569",
+                        }}
+                    >
+                        Comparing older snapshot{" "}
+                        <code style={{ fontFamily: monoFont }}>
+                            {backup.label}
+                        </code>{" "}
+                        (latest scan:{" "}
+                        {backup.latest_scan_at?.slice(0, 19).replace("T", " ") ??
+                            "none"}
+                        ) against live catalogue{" "}
+                        <code style={{ fontFamily: monoFont }}>
+                            {current.label}
+                        </code>
+                        {report.root_path_remapped &&
+                            " · matched by relative path across different mount root"}
+                        .
+                    </div>
+                </div>
+                <button
+                    type="button"
+                    onClick={onClose}
+                    style={{
+                        padding: "5px 10px",
+                        borderRadius: "6px",
+                        border: "1px solid #cbd5e1",
+                        background: "#ffffff",
+                        color: "#334155",
+                        fontSize: "12px",
+                        fontWeight: 600,
+                        cursor: "pointer",
+                    }}
+                >
+                    Dismiss Report
+                </button>
+            </div>
+
+            {/* 5-bucket file integrity KPI tiles */}
+            <div
+                style={{
+                    display: "grid",
+                    gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))",
+                    gap: "10px",
+                    marginBottom: "16px",
+                }}
+            >
+                <CompareTile
+                    label="Unchanged (Verified)"
+                    value={changes.unchanged_count.toLocaleString()}
+                    sub={formatSize(changes.unchanged_bytes)}
+                    tone="ok"
+                />
+                <CompareTile
+                    label="Added Files"
+                    value={`+${changes.added_count.toLocaleString()}`}
+                    sub={formatSize(changes.added_bytes)}
+                    tone="info"
+                />
+                <CompareTile
+                    label="Moved / Deduplicated"
+                    value={totalMoved.toLocaleString()}
+                    sub={
+                        changes.retained_elsewhere_count > 0
+                            ? `${changes.moved_count} moved · ${changes.retained_elsewhere_count} copy kept`
+                            : "same SHA-256 elsewhere"
+                    }
+                    tone="neutral"
+                />
+                <CompareTile
+                    label="Lost Content"
+                    value={changes.lost_count.toLocaleString()}
+                    sub={
+                        changes.lost_count > 0
+                            ? `${formatSize(changes.lost_bytes)} not found`
+                            : "no unique files lost"
+                    }
+                    tone={changes.lost_count > 0 ? "warn" : "ok"}
+                />
+                <CompareTile
+                    label="SHA-256 Changed"
+                    value={changes.modified_sha256_count.toLocaleString()}
+                    sub={
+                        changes.modified_sha256_count > 0
+                            ? "potential bit-rot or edit"
+                            : "0 byte-level changes"
+                    }
+                    tone={changes.modified_sha256_count > 0 ? "danger" : "ok"}
+                />
+            </div>
+
+            {/* Snapshot summary comparison table */}
+            <div
+                style={{
+                    overflowX: "auto",
+                    background: "#ffffff",
+                    border: "1px solid #e2e8f0",
+                    borderRadius: "8px",
+                    marginBottom: "16px",
+                }}
+            >
+                <table
+                    style={{
+                        width: "100%",
+                        borderCollapse: "collapse",
+                        fontSize: "13px",
+                    }}
+                >
+                    <thead>
+                        <tr
+                            style={{
+                                background: "#f1f5f9",
+                                textAlign: "left",
+                                color: "#475569",
+                            }}
+                        >
+                            <th style={{ padding: "8px 12px" }}>Metric</th>
+                            <th style={{ padding: "8px 12px", textAlign: "right" }}>
+                                Older Backup
+                            </th>
+                            <th style={{ padding: "8px 12px", textAlign: "right" }}>
+                                Current Live
+                            </th>
+                            <th style={{ padding: "8px 12px", textAlign: "right" }}>
+                                Delta
+                            </th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {[
+                            {
+                                label: "Active Photos",
+                                oldVal: backup.photos_active.toLocaleString(),
+                                curVal: current.photos_active.toLocaleString(),
+                                d: formatSignedDelta(delta.photos_active),
+                            },
+                            {
+                                label: "Present Physical Files",
+                                oldVal: backup.files_present.toLocaleString(),
+                                curVal: current.files_present.toLocaleString(),
+                                d: formatSignedDelta(delta.files_present),
+                            },
+                            {
+                                label: "Total Archive Size",
+                                oldVal: formatSize(backup.total_bytes),
+                                curVal: formatSize(current.total_bytes),
+                                d:
+                                    delta.total_bytes > 0
+                                        ? `+${formatSize(delta.total_bytes)}`
+                                        : formatSize(delta.total_bytes),
+                            },
+                            {
+                                label: "Geotagged Photos",
+                                oldVal: backup.photos_with_gps.toLocaleString(),
+                                curVal: current.photos_with_gps.toLocaleString(),
+                                d: formatSignedDelta(delta.photos_with_gps),
+                            },
+                            {
+                                label: "Collections / Tags / People",
+                                oldVal: `${backup.collections} / ${backup.tags} / ${backup.people}`,
+                                curVal: `${current.collections} / ${current.tags} / ${current.people}`,
+                                d: `${formatSignedDelta(delta.collections)} / ${formatSignedDelta(delta.tags)} / ${formatSignedDelta(delta.people)}`,
+                            },
+                            {
+                                label: "Manual Metadata Overrides",
+                                oldVal: backup.manual_overrides.toLocaleString(),
+                                curVal: current.manual_overrides.toLocaleString(),
+                                d: formatSignedDelta(delta.manual_overrides),
+                            },
+                            {
+                                label: "SQLite Database File",
+                                oldVal: formatSize(backup.database_size_bytes),
+                                curVal: formatSize(current.database_size_bytes),
+                                d:
+                                    delta.database_size_bytes > 0
+                                        ? `+${formatSize(delta.database_size_bytes)}`
+                                        : formatSize(delta.database_size_bytes),
+                            },
+                        ].map((row) => (
+                            <tr
+                                key={row.label}
+                                style={{ borderTop: "1px solid #e2e8f0" }}
+                            >
+                                <td style={{ padding: "7px 12px", fontWeight: 500 }}>
+                                    {row.label}
+                                </td>
+                                <td
+                                    style={{
+                                        padding: "7px 12px",
+                                        textAlign: "right",
+                                        fontFamily: monoFont,
+                                        color: "#64748b",
+                                    }}
+                                >
+                                    {row.oldVal}
+                                </td>
+                                <td
+                                    style={{
+                                        padding: "7px 12px",
+                                        textAlign: "right",
+                                        fontFamily: monoFont,
+                                        fontWeight: 600,
+                                    }}
+                                >
+                                    {row.curVal}
+                                </td>
+                                <td
+                                    style={{
+                                        padding: "7px 12px",
+                                        textAlign: "right",
+                                        fontFamily: monoFont,
+                                        color: row.d.startsWith("+")
+                                            ? "#047857"
+                                            : row.d.startsWith("-")
+                                              ? "#b45309"
+                                              : "#64748b",
+                                    }}
+                                >
+                                    {row.d}
+                                </td>
+                            </tr>
+                        ))}
+                    </tbody>
+                </table>
+            </div>
+
+            {/* Detailed samples for critical / noteworthy changes */}
+            {changes.modified_sha256_samples.length > 0 && (
+                <div
+                    style={{
+                        marginBottom: "14px",
+                        padding: "12px 14px",
+                        borderRadius: "8px",
+                        background: "#fef2f2",
+                        border: "1px solid #fecaca",
+                    }}
+                >
+                    <div
+                        style={{
+                            fontWeight: 700,
+                            fontSize: "13px",
+                            color: "#991b1b",
+                            marginBottom: "6px",
+                        }}
+                    >
+                        SHA-256 Changed at Same Path (Potential Bit-Rot or
+                        In-Place Edit) — showing{" "}
+                        {changes.modified_sha256_samples.length} of{" "}
+                        {changes.modified_sha256_count}
+                    </div>
+                    <ul
+                        style={{
+                            margin: 0,
+                            paddingLeft: "18px",
+                            fontSize: "12px",
+                            fontFamily: monoFont,
+                            color: "#7f1d1d",
+                            maxHeight: "180px",
+                            overflowY: "auto",
+                        }}
+                    >
+                        {changes.modified_sha256_samples.map((m) => (
+                            <li key={m.rel_path} style={{ marginBottom: "4px" }}>
+                                <strong>{m.rel_path}</strong> (
+                                {m.old_sha256.slice(0, 10)}… →{" "}
+                                {m.new_sha256.slice(0, 10)}…,{" "}
+                                {formatSize(m.old_size_bytes)} →{" "}
+                                {formatSize(m.new_size_bytes)})
+                            </li>
+                        ))}
+                    </ul>
+                </div>
+            )}
+
+            {changes.lost_samples.length > 0 && (
+                <div
+                    style={{
+                        marginBottom: "14px",
+                        padding: "12px 14px",
+                        borderRadius: "8px",
+                        background: "#fffbeb",
+                        border: "1px solid #fde68a",
+                    }}
+                >
+                    <div
+                        style={{
+                            fontWeight: 700,
+                            fontSize: "13px",
+                            color: "#92400e",
+                            marginBottom: "6px",
+                        }}
+                    >
+                        Lost / Missing Content (no byte-identical copy found in
+                        current archive) — showing {changes.lost_samples.length}{" "}
+                        of {changes.lost_count}
+                    </div>
+                    <ul
+                        style={{
+                            margin: 0,
+                            paddingLeft: "18px",
+                            fontSize: "12px",
+                            fontFamily: monoFont,
+                            color: "#78350f",
+                            maxHeight: "180px",
+                            overflowY: "auto",
+                        }}
+                    >
+                        {changes.lost_samples.map((f) => (
+                            <li key={f.rel_path} style={{ marginBottom: "3px" }}>
+                                {f.rel_path} ({formatSize(f.size_bytes)})
+                            </li>
+                        ))}
+                    </ul>
+                </div>
+            )}
+
+            {changes.moved_samples.length > 0 && (
+                <details style={{ marginBottom: "10px", fontSize: "12.5px" }}>
+                    <summary
+                        style={{
+                            cursor: "pointer",
+                            fontWeight: 600,
+                            color: "#334155",
+                        }}
+                    >
+                        Moved / Deduplicated Files ({totalMoved.toLocaleString()}
+                        , showing {changes.moved_samples.length})
+                    </summary>
+                    <ul
+                        style={{
+                            margin: "6px 0 0",
+                            paddingLeft: "18px",
+                            fontSize: "12px",
+                            fontFamily: monoFont,
+                            color: "#475569",
+                            maxHeight: "160px",
+                            overflowY: "auto",
+                        }}
+                    >
+                        {changes.moved_samples.map((m, idx) => (
+                            <li key={`${m.old_path}-${idx}`}>
+                                {m.old_path} → {m.new_path}{" "}
+                                {m.kind === "retained_elsewhere"
+                                    ? "(duplicate copy kept)"
+                                    : ""}
+                            </li>
+                        ))}
+                    </ul>
+                </details>
+            )}
+
+            {changes.added_samples.length > 0 && (
+                <details style={{ fontSize: "12.5px" }}>
+                    <summary
+                        style={{
+                            cursor: "pointer",
+                            fontWeight: 600,
+                            color: "#047857",
+                        }}
+                    >
+                        Added Files ({changes.added_count.toLocaleString()},
+                        showing {changes.added_samples.length})
+                    </summary>
+                    <ul
+                        style={{
+                            margin: "6px 0 0",
+                            paddingLeft: "18px",
+                            fontSize: "12px",
+                            fontFamily: monoFont,
+                            color: "#334155",
+                            maxHeight: "160px",
+                            overflowY: "auto",
+                        }}
+                    >
+                        {changes.added_samples.map((f) => (
+                            <li key={f.rel_path}>
+                                + {f.rel_path} ({formatSize(f.size_bytes)})
+                            </li>
+                        ))}
+                    </ul>
+                </details>
+            )}
+        </div>
+    );
+}
+
+function CompareTile({
+    label,
+    value,
+    sub,
+    tone,
+}: {
+    label: string;
+    value: string;
+    sub: string;
+    tone: "ok" | "info" | "neutral" | "warn" | "danger";
+}) {
+    const palette = {
+        ok: { bg: "#ecfdf5", border: "#a7f3d0", text: "#047857" },
+        info: { bg: "#eff6ff", border: "#bfdbfe", text: "#1d4ed8" },
+        neutral: { bg: "#ffffff", border: "#e2e8f0", text: "#0f172a" },
+        warn: { bg: "#fffbeb", border: "#fde68a", text: "#b45309" },
+        danger: { bg: "#fef2f2", border: "#fecaca", text: "#b91c1c" },
+    }[tone];
+
+    return (
+        <div
+            style={{
+                background: palette.bg,
+                border: `1px solid ${palette.border}`,
+                borderRadius: "8px",
+                padding: "10px 12px",
+            }}
+        >
+            <div
+                style={{
+                    fontSize: "11px",
+                    fontWeight: 700,
+                    textTransform: "uppercase",
+                    letterSpacing: "0.04em",
+                    color: "#64748b",
+                }}
+            >
+                {label}
+            </div>
+            <div
+                style={{
+                    fontSize: "20px",
+                    fontWeight: 700,
+                    color: palette.text,
+                    marginTop: "2px",
+                }}
+            >
+                {value}
+            </div>
+            <div style={{ fontSize: "11.5px", color: "#64748b", marginTop: "2px" }}>
+                {sub}
+            </div>
+        </div>
+    );
+}

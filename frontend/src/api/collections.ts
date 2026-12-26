@@ -245,3 +245,53 @@ export async function bulkAddPerson(
         body: JSON.stringify({ photo_ids: photoIds, name }),
     });
 }
+
+export interface MapClusterItem {
+    id: string;
+    count: number;
+    lat: number;
+    lon: number;
+    bounds: {
+        lat_min: number;
+        lat_max: number;
+        lon_min: number;
+        lon_max: number;
+    };
+    min_date: string | null;
+    max_date: string | null;
+    representative_photo_id: number;
+}
+
+export type MapZoomBucket = "world" | "region" | "local" | "street";
+
+export interface MapClustersResponse {
+    zoom: MapZoomBucket;
+    grid_degrees: number;
+    total_gps_photos: number;
+    cluster_count: number;
+    clusters: MapClusterItem[];
+}
+
+export async function getMapClusters(
+    zoom: MapZoomBucket = "world",
+): Promise<MapClustersResponse> {
+    guardWasm();
+    return apiRequest<MapClustersResponse>(`/api/map/clusters?zoom=${zoom}`);
+}
+
+export async function getMapPhotos(
+    bounds: MapClusterItem["bounds"],
+    limit = 48,
+    offset = 0,
+): Promise<SearchResponse> {
+    guardWasm();
+    const qs = new URLSearchParams({
+        lat_min: String(bounds.lat_min),
+        lat_max: String(bounds.lat_max),
+        lon_min: String(bounds.lon_min),
+        lon_max: String(bounds.lon_max),
+        limit: String(limit),
+        offset: String(offset),
+    });
+    return apiRequest<SearchResponse>(`/api/map/photos?${qs.toString()}`);
+}

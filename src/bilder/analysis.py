@@ -39,6 +39,8 @@ from .perceptual import (
     compute_visual_signature,
     pillow_available,
 )
+from .raw_preview import RAW_PREVIEW_EXTENSIONS
+from .thumbnails import get_or_create_thumbnail
 
 ANALYZER_VERSION = f"bilder-phase6/{__version__}"
 
@@ -162,7 +164,10 @@ def _hydrate_photo_briefs(
         primary = pfiles[0] if pfiles else None
         previewable = any(
             f["state"] == "present"
-            and Path(str(f["filename"])).suffix.lower() in PREVIEWABLE_EXTENSIONS
+            and (
+                Path(str(f["filename"])).suffix.lower() in PREVIEWABLE_EXTENSIONS
+                or Path(str(f["filename"])).suffix.lower() in RAW_PREVIEW_EXTENSIONS
+            )
             for f in pfiles
         )
         result[pid] = {
@@ -345,6 +350,8 @@ def run_analysis(
     burst_window_seconds: int = 10,
     event_window_hours: int = 3,
     recompute_signatures: bool = False,
+    warm_thumbnails: bool = False,
+    thumbnail_cache_dir: Path | None = None,
     progress_callback: Callable[[dict[str, Any]], None] | None = None,
     cancel_event: threading.Event | None = None,
 ) -> dict[str, Any]:
@@ -388,6 +395,7 @@ def run_analysis(
     fingerprinted_new = 0
     fingerprinted_skipped = 0
     fingerprint_failed = 0
+    thumbnails_warmed = 0
 
     emit(
         "fingerprinting",
@@ -397,6 +405,7 @@ def run_analysis(
     )
 
     now = utc_now()
+    active_thumb_dir = thumbnail_cache_dir if warm_thumbnails else None
     for idx, item in enumerate(candidates, start=1):
         if cancel_event is not None and cancel_event.is_set():
             raise AnalysisCancelledError("Analysis cancelled during fingerprinting.")
@@ -405,11 +414,28 @@ def run_analysis(
         fv_id = item["file_version_id"]
         if not recompute_signatures and existing_sigs.get(pid) == fv_id:
             fingerprinted_skipped += 1
+            if active_thumb_dir is not None:
+                if (
+                    get_or_create_thumbnail(
+                        item["full_path"],
+                        cache_dir=active_thumb_dir,
+                        file_version_id=fv_id,
+                        size="thumb",
+                    )
+                    is not None
+                ):
+                    thumbnails_warmed += 1
         else:
-            sig = compute_visual_signature(item["full_path"])
+            sig = compute_visual_signature(
+                item["full_path"],
+                thumbnail_cache_dir=active_thumb_dir,
+                file_version_id=fv_id if active_thumb_dir is not None else None,
+            )
             if sig is None:
                 fingerprint_failed += 1
             else:
+                if active_thumb_dir is not None:
+                    thumbnails_warmed += 1
                 connection.execute(
                     """
                     INSERT INTO photo_visual_signature (
@@ -1016,6 +1042,7 @@ def run_analysis(
         "fingerprinted_new": fingerprinted_new,
         "fingerprinted_skipped": fingerprinted_skipped,
         "fingerprint_failed": fingerprint_failed,
+        "thumbnails_warmed": thumbnails_warmed,
         "visual_clusters": visual_clusters_created,
         "burst_clusters": burst_clusters_created,
         "event_clusters": event_clusters_created,
@@ -1433,6 +1460,82 @@ def decide_proposal(
         "decided_at": now,
         "decided_by": actor,
         "result": action_result,
+    }
+
+
+def bulk_decide_proposals(
+    connection: sqlite3.Connection,
+    *,
+    action: str,
+    proposal_ids: list[int] | None = None,
+    proposal_type: str | None = None,
+    max_phash_distance: int | None = None,
+    decided_by: str = "user",
+) -> dict[str, Any]:
+    """Bulk accept or dismiss pending proposals either by explicit IDs or safe filter rules."""
+
+    if action not in {"accept", "dismiss"}:
+        raise AnalysisValidationError("action must be 'accept' or 'dismiss'.")
+    if proposal_ids is None and proposal_type is None:
+        raise AnalysisValidationError(
+            "Provide either proposal_ids or proposal_type for bulk decision."
+        )
+    if proposal_type is not None and proposal_type not in VALID_ANALYSIS_PROPOSAL_TYPES:
+        raise AnalysisValidationError(f"Invalid proposal_type: {proposal_type}")
+
+    initialize_catalog(connection)
+
+    target_ids: list[int] = []
+    if proposal_ids is not None:
+        unique_ids = sorted(set(proposal_ids))
+        if unique_ids:
+            placeholders = ",".join("?" for _ in unique_ids)
+            rows = connection.execute(
+                f"SELECT id FROM analysis_proposal WHERE status = 'pending' AND id IN ({placeholders}) ORDER BY id ASC",
+                unique_ids,
+            ).fetchall()
+            target_ids = [int(r["id"]) for r in rows]
+    else:
+        rows = connection.execute(
+            """
+            SELECT id, payload_json
+            FROM analysis_proposal
+            WHERE status = 'pending'
+              AND proposal_type = ?
+            ORDER BY id ASC
+            """,
+            (proposal_type,),
+        ).fetchall()
+        for r in rows:
+            if max_phash_distance is not None:
+                try:
+                    payload = json.loads(r["payload_json"])
+                except json.JSONDecodeError:
+                    continue
+                p_dist = payload.get("phash_distance")
+                if not isinstance(p_dist, int) or p_dist > max_phash_distance:
+                    continue
+            target_ids.append(int(r["id"]))
+
+    decided = 0
+    errors = 0
+    for pid in target_ids:
+        try:
+            decide_proposal(
+                connection,
+                pid,
+                action=action,
+                decided_by=decided_by,
+            )
+            decided += 1
+        except Exception:
+            errors += 1
+
+    return {
+        "action": action,
+        "matched_count": len(target_ids),
+        "decided_count": decided,
+        "error_count": errors,
     }
 
 

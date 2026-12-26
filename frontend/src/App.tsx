@@ -7,10 +7,12 @@ import Browse from "./pages/Browse";
 import Collections from "./pages/Collections";
 import Database from "./pages/Database";
 import Diagnostics from "./pages/Diagnostics";
+import MapView from "./pages/MapView";
 import Overview from "./pages/Overview";
 import Preservation from "./pages/Preservation";
 import Scans from "./pages/Scans";
 import Search from "./pages/Search";
+import Statistics from "./pages/Statistics";
 import System from "./pages/System";
 import Timeline from "./pages/Timeline";
 
@@ -20,8 +22,10 @@ const VALID_SECTIONS = new Set<SectionId>([
     "preservation",
     "search",
     "timeline",
+    "map",
     "collections",
     "analysis",
+    "statistics",
     "scans",
     "database",
     "diagnostics",
@@ -41,7 +45,7 @@ function App() {
     const [activeSection, setActiveSection] = useState<SectionId>(() =>
         readSectionFromHash(),
     );
-    const [version, setVersion] = useState("0.8.1");
+    const [version, setVersion] = useState("0.9.0");
 
     useEffect(() => {
         const handleHashChange = () => {
@@ -90,10 +94,14 @@ function App() {
                 return <Search />;
             case "timeline":
                 return <Timeline />;
+            case "map":
+                return <MapView />;
             case "collections":
                 return <Collections />;
             case "analysis":
                 return <Analysis />;
+            case "statistics":
+                return <Statistics />;
             case "scans":
                 return <Scans />;
             case "database":

@@ -33,6 +33,7 @@ function Search() {
     const [minRating, setMinRating] = useState("");
     const [sort, setSort] = useState("date_desc");
     const [offset, setOffset] = useState(0);
+    const [pageInput, setPageInput] = useState("1");
     const [reloadTick, setReloadTick] = useState(0);
 
     const [facets, setFacets] = useState<SearchFacets | null>(null);
@@ -421,28 +422,89 @@ function Search() {
                             of <strong>{results.total.toLocaleString()}</strong>{" "}
                             photo(s)
                         </span>
-                        {results.total > PAGE_SIZE && (
-                            <div style={{ display: "flex", gap: "8px" }}>
-                                <button
-                                    type="button"
-                                    disabled={offset === 0}
-                                    onClick={() =>
-                                        setOffset((o) => Math.max(0, o - PAGE_SIZE))
-                                    }
-                                    style={buttonStyle}
-                                >
-                                    ← Previous
-                                </button>
-                                <button
-                                    type="button"
-                                    disabled={offset + PAGE_SIZE >= results.total}
-                                    onClick={() => setOffset((o) => o + PAGE_SIZE)}
-                                    style={buttonStyle}
-                                >
-                                    Next →
-                                </button>
-                            </div>
-                        )}
+                        {results.total > PAGE_SIZE &&
+                            (() => {
+                                const totalPages = Math.max(
+                                    1,
+                                    Math.ceil(results.total / PAGE_SIZE),
+                                );
+                                const currentPage =
+                                    Math.floor(offset / PAGE_SIZE) + 1;
+                                const jumpTo = (p: number) => {
+                                    const clamped = Math.min(
+                                        totalPages,
+                                        Math.max(1, p),
+                                    );
+                                    setOffset((clamped - 1) * PAGE_SIZE);
+                                    setPageInput(String(clamped));
+                                };
+                                return (
+                                    <div
+                                        style={{
+                                            display: "flex",
+                                            gap: "8px",
+                                            alignItems: "center",
+                                            flexWrap: "wrap",
+                                        }}
+                                    >
+                                        <button
+                                            type="button"
+                                            disabled={offset === 0}
+                                            onClick={() =>
+                                                jumpTo(currentPage - 1)
+                                            }
+                                            style={buttonStyle}
+                                        >
+                                            ← Previous
+                                        </button>
+                                        <form
+                                            onSubmit={(e) => {
+                                                e.preventDefault();
+                                                const n = Number(pageInput);
+                                                if (Number.isInteger(n)) {
+                                                    jumpTo(n);
+                                                }
+                                            }}
+                                            style={{
+                                                display: "inline-flex",
+                                                alignItems: "center",
+                                                gap: "5px",
+                                                fontSize: "13px",
+                                            }}
+                                        >
+                                            <span>Page</span>
+                                            <input
+                                                type="number"
+                                                min={1}
+                                                max={totalPages}
+                                                value={pageInput}
+                                                onChange={(e) =>
+                                                    setPageInput(e.target.value)
+                                                }
+                                                style={{
+                                                    ...inputStyle,
+                                                    width: "62px",
+                                                    padding: "5px 8px",
+                                                    fontSize: "13px",
+                                                }}
+                                            />
+                                            <span>
+                                                / {totalPages.toLocaleString()}
+                                            </span>
+                                        </form>
+                                        <button
+                                            type="button"
+                                            disabled={currentPage >= totalPages}
+                                            onClick={() =>
+                                                jumpTo(currentPage + 1)
+                                            }
+                                            style={buttonStyle}
+                                        >
+                                            Next →
+                                        </button>
+                                    </div>
+                                );
+                            })()}
                     </div>
 
                     {results.photos.length === 0 ? (

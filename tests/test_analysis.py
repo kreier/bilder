@@ -7,7 +7,7 @@ import zlib
 from fastapi.testclient import TestClient
 
 from bilder.api.app import create_app
-from bilder.catalog import connect_catalog
+from bilder.catalog import connect_catalog, initialize_catalog
 from bilder.perceptual import compute_visual_signature, hamming_distance_hex
 from bilder.scanner_v2 import Phase2ScanCancelledError, scan_catalog
 from tests.test_metadata import _build_synthetic_jpeg, _build_tiff_exif
@@ -523,4 +523,386 @@ def test_scanner_v2_in_memory_xmp_and_o1_finalization_no_iterdir_storm(tmp_path,
         assert len(titled) == 1
     finally:
         conn.close()
+
+
+def _build_synthetic_raw_with_embedded_jpeg() -> bytes:
+    """Create a minimal valid TIFF/NEF container embedding a real 64x64 Pillow JPEG."""
+
+    import io
+    from PIL import Image
+
+    buf = io.BytesIO()
+    img = Image.new("RGB", (128, 96), color=(60, 140, 210))
+    # Add non-uniform gradient so compressed JPEG is > 2 KB
+    px = img.load()
+    for y in range(96):
+        for x in range(128):
+            px[x, y] = ((x * 5 + y * 3) % 256, (x * 2 + y * 7) % 256, (255 - x) % 256)
+    img.save(buf, format="JPEG", quality=95)
+    jpeg_bytes = buf.getvalue()
+    assert len(jpeg_bytes) >= 2048
+
+    # TIFF little-endian header (8 bytes) + IFD0 (2 + 2*12 + 4 = 30 bytes) + embedded JPEG at offset 38
+    jpeg_offset = 8 + 2 + 2 * 12 + 4
+    header = b"II\x2a\x00" + struct.pack("<I", 8)
+    ifd = (
+        struct.pack("<H", 2)
+        + struct.pack("<HHII", 0x0201, 4, 1, jpeg_offset)
+        + struct.pack("<HHII", 0x0202, 4, 1, len(jpeg_bytes))
+        + struct.pack("<I", 0)
+    )
+    return header + ifd + jpeg_bytes
+
+
+def test_v090_raw_preview_warm_thumbs_bulk_proposals_curation_import_and_gps_map(tmp_path):
+    photos_dir = tmp_path / "v090_archive"
+    photos_dir.mkdir()
+
+    # 1. Two visually identical PNGs (pHash d=0) -> triggers exact visual_duplicate proposal
+    img_bytes_a = _make_png(64, 64, lambda x, y, w, h: _landscape_scene(x, y, w, h, 0))
+    img_bytes_b = _make_png(64, 64, lambda x, y, w, h: _landscape_scene(x, y, w, h, 1))
+    (photos_dir / "exact_a.png").write_bytes(img_bytes_a)
+    (photos_dir / "exact_b.png").write_bytes(img_bytes_b)
+
+    # 2. RAW-only .nef file with a real embedded JPEG preview
+    (photos_dir / "raw_with_preview.nef").write_bytes(
+        _build_synthetic_raw_with_embedded_jpeg()
+    )
+
+    # 3. Two GPS-tagged JPEGs in distant regions (Munich & Tokyo)
+    (photos_dir / "munich.jpg").write_bytes(
+        _build_synthetic_jpeg(
+            exif_bytes=_build_tiff_exif(
+                dt_original="2023:06:15 10:00:00",
+                gps_lat=((48, 1), (8, 1), (0, 1)),
+                gps_lat_ref="N",
+                gps_lon=((11, 1), (34, 1), (0, 1)),
+                gps_lon_ref="E",
+            )
+        )
+    )
+    (photos_dir / "tokyo.jpg").write_bytes(
+        _build_synthetic_jpeg(
+            exif_bytes=_build_tiff_exif(
+                dt_original="2024:04:02 16:00:00",
+                gps_lat=((35, 1), (41, 1), (0, 1)),
+                gps_lat_ref="N",
+                gps_lon=((139, 1), (41, 1), (0, 1)),
+                gps_lon_ref="E",
+            )
+        )
+    )
+
+    catalog_db1 = tmp_path / "catalog1.db"
+    scan_catalog(catalog_db1, photos_dir, label="Primary Archive")
+
+    conn1 = connect_catalog(catalog_db1)
+    try:
+        by_name = {
+            str(r["filename"]): int(r["photo_id"])
+            for r in conn1.execute("SELECT filename, photo_id FROM file").fetchall()
+        }
+    finally:
+        conn1.close()
+
+    raw_pid = by_name["raw_with_preview.nef"]
+    munich_pid = by_name["munich.jpg"]
+
+    app1 = create_app(
+        database_path=tmp_path / "bilder1.db",
+        catalog_database_path=catalog_db1,
+        base_path="/bilder",
+        static_dir=tmp_path / "none",
+    )
+
+    with TestClient(app1) as client:
+        # A. Embedded RAW JPEG preview works for both thumb and full
+        raw_thumb = client.get(f"/bilder/api/photos/{raw_pid}/preview?size=thumb")
+        assert raw_thumb.status_code == 200
+        assert raw_thumb.headers["content-type"].startswith(("image/webp", "image/jpeg"))
+
+        raw_full = client.get(f"/bilder/api/photos/{raw_pid}/preview?size=full")
+        assert raw_full.status_code == 200
+        assert raw_full.headers["content-type"].startswith("image/jpeg")
+
+        # B. Analysis with warm_thumbnails=True populates thumbnail cache during single decode
+        run_res = client.post(
+            "/bilder/api/analysis/run",
+            json={"max_hamming": 10, "warm_thumbnails": True, "sync": True},
+        ).json()["result"]
+        assert run_res["thumbnails_warmed"] >= 2
+
+        # C. Bulk accept exact visual matches (pHash d=0)
+        bulk_res = client.post(
+            "/bilder/api/analysis/proposals/bulk-decide",
+            json={
+                "action": "accept",
+                "proposal_type": "visual_duplicate",
+                "max_phash_distance": 0,
+            },
+        )
+        assert bulk_res.status_code == 200
+        assert bulk_res.json()["decided_count"] >= 1
+
+        # D. GPS Map spatial clustering (world + street) & bounding-box photo lookup
+        clusters_resp = client.get("/bilder/api/map/clusters?zoom=world").json()
+        assert clusters_resp["total_gps_photos"] == 2
+        assert clusters_resp["cluster_count"] == 2
+        street_resp = client.get("/bilder/api/map/clusters?zoom=street").json()
+        assert street_resp["grid_degrees"] == 0.02
+        assert street_resp["cluster_count"] == 2
+        first_cluster = clusters_resp["clusters"][0]
+        b = first_cluster["bounds"]
+        box_photos = client.get(
+            f"/bilder/api/map/photos?lat_min={b['lat_min']}&lat_max={b['lat_max']}&lon_min={b['lon_min']}&lon_max={b['lon_max']}"
+        ).json()
+        assert box_photos["total"] == 1
+
+        # E. Curate in DB 1, export JSON, rebuild fresh DB 2, and import JSON back!
+        col = client.post("/bilder/api/collections", json={"name": "World Travels"}).json()
+        client.post(
+            f"/bilder/api/collections/{col['id']}/photos",
+            json={"photo_ids": [munich_pid]},
+        )
+        client.post(f"/bilder/api/photos/{munich_pid}/tags", json={"name": "europe"})
+        client.post(f"/bilder/api/photos/{munich_pid}/people", json={"name": "Lukas"})
+        client.put(
+            f"/bilder/api/photos/{munich_pid}/metadata",
+            json={"field_name": "title", "value": "Marienplatz Morning"},
+        )
+        exported_json = client.get("/bilder/api/system/export/curation").json()
+
+    # Rebuild completely separate SQLite DB 2 from the same photos and import JSON
+    catalog_db2 = tmp_path / "catalog2.db"
+    scan_catalog(catalog_db2, photos_dir, label="Rebuilt Archive")
+    app2 = create_app(
+        database_path=tmp_path / "bilder2.db",
+        catalog_database_path=catalog_db2,
+        base_path="/bilder",
+        static_dir=tmp_path / "none",
+    )
+    with TestClient(app2) as client2:
+        imp = client2.post("/bilder/api/system/import/curation", json=exported_json)
+        assert imp.status_code == 200
+        imp_data = imp.json()
+        assert imp_data["collections_restored"] == 1
+        assert imp_data["collection_links_added"] == 1
+        assert imp_data["tags_added"] == 1
+        assert imp_data["people_added"] == 1
+        assert imp_data["overrides_applied"] == 1
+        assert imp_data["unmatched_refs"] == 0
+
+        # Verify restored data is searchable immediately in the rebuilt catalogue
+        found = client2.get("/bilder/api/search?q=Marienplatz&tag=europe&person=Lukas").json()
+        assert found["total"] == 1
+        assert found["photos"][0]["collections"][0]["name"] == "World Travels"
+
+
+def test_browse_inherits_parent_root_scanned_badge_and_statistics_endpoint(tmp_path):
+    from bilder.sources import FilesystemSourceConnector
+
+    archive = tmp_path / "nas_root"
+    (archive / "2023" / "summer").mkdir(parents=True)
+    (archive / "2024").mkdir(parents=True)
+    (archive / "empty_folder").mkdir(parents=True)
+
+    (archive / "2023" / "summer" / "a.jpg").write_bytes(
+        _build_synthetic_jpeg(
+            exif_bytes=_build_tiff_exif(
+                model="Nikon Z6 II",
+                lens="NIKKOR Z 35mm f/1.8 S",
+                dt_original="2023:07:10 14:00:00",
+            )
+        )
+    )
+    (archive / "2024" / "b.jpg").write_bytes(
+        _build_synthetic_jpeg(
+            exif_bytes=_build_tiff_exif(
+                model="Fujifilm X-T5",
+                lens="XF 23mm f/2",
+                dt_original="2024:03:05 09:30:00",
+                gps_lat=None,
+                gps_lon=None,
+            )
+        )
+    )
+
+    catalog_db = tmp_path / "catalog.db"
+    # Scan ONLY the root directory (not individual subfolders)
+    scan_catalog(catalog_db, archive, label="Full NAS Root")
+
+    connector = FilesystemSourceConnector(name="NAS", root_path=archive)
+    app = create_app(
+        database_path=tmp_path / "bilder.db",
+        catalog_database_path=catalog_db,
+        source_connector=connector,
+        base_path="/bilder",
+        static_dir=tmp_path / "none",
+    )
+
+    with TestClient(app) as client:
+        # 1. Browse root listing: every subfolder inherits the completed root scan with exact file counts!
+        folders_resp = client.get("/bilder/api/source/folders").json()
+        by_name = {f["name"]: f for f in folders_resp["listing"]["folders"]}
+        assert by_name["2023"]["last_scan"] is not None
+        assert by_name["2023"]["last_scan"]["present_files"] == 1
+        assert by_name["2024"]["last_scan"] is not None
+        assert by_name["2024"]["last_scan"]["present_files"] == 1
+        assert by_name["empty_folder"]["last_scan"] is not None
+        assert by_name["empty_folder"]["last_scan"]["present_files"] == 0
+
+        # Nested subfolder under 2023 also inherits scanned status!
+        sub_resp = client.get("/bilder/api/source/folders?path=2023").json()
+        assert sub_resp["listing"]["current_scan"] is not None
+        assert sub_resp["listing"]["current_scan"]["present_files"] == 1
+        assert sub_resp["listing"]["folders"][0]["name"] == "summer"
+        assert sub_resp["listing"]["folders"][0]["last_scan"]["present_files"] == 1
+
+        # 2. /api/statistics returns cameras, lenses, formats, GPS %, DB size, seasonality, and thumbnails
+        stats_resp = client.get("/bilder/api/statistics")
+        assert stats_resp.status_code == 200
+        stats = stats_resp.json()
+        assert stats["archive"]["photos_active"] == 2
+        assert stats["archive"]["database_size_bytes"] > 0
+        assert stats["metadata"]["photos_with_gps"] == 1
+        assert stats["metadata"]["gps_percent"] == 50.0
+        cam_names = {c["name"] for c in stats["cameras"]}
+        assert cam_names == {"Nikon Z6 II", "Fujifilm X-T5"}
+        lens_names = {l["name"] for l in stats["lenses"]}
+        assert "NIKKOR Z 35mm f/1.8 S" in lens_names
+        assert stats["formats"][0]["format"] == "JPG"
+        assert stats["formats"][0]["count"] == 2
+        assert len(stats["months_seasonality"]) == 12
+
+        # 3. /api/inspector/configuration exposes full SQLite embedded table structure & per-table KB
+        cfg = client.get("/bilder/api/inspector/configuration?dataset=catalog").json()
+        db_struct = cfg["database_structure"]
+        assert db_struct["table_count"] >= 24
+        assert db_struct["total_rows"] > 0
+        assert db_struct["page_size"] > 0
+        tbl_map = {t["name"]: t for t in db_struct["tables"]}
+        assert tbl_map["photo"]["row_count"] == 2
+        assert tbl_map["file"]["row_count"] == 2
+        if db_struct["dbstat_available"]:
+            assert tbl_map["photo"]["total_bytes"] > 0
+
+
+def test_compare_catalog_backup_detects_added_lost_moved_and_bitrot(tmp_path):
+    archive = tmp_path / "archive"
+    archive.mkdir()
+
+    unchanged_bytes = _build_synthetic_jpeg(
+        exif_bytes=_build_tiff_exif(dt_original="2023:01:01 10:00:00")
+    )
+    moved_bytes = _build_synthetic_jpeg(
+        exif_bytes=_build_tiff_exif(dt_original="2023:02:02 10:00:00")
+    )
+    lost_bytes = _build_synthetic_jpeg(
+        exif_bytes=_build_tiff_exif(dt_original="2023:03:03 10:00:00")
+    )
+    bitrot_old_bytes = _build_synthetic_jpeg(
+        exif_bytes=_build_tiff_exif(dt_original="2023:04:04 10:00:00")
+    )
+
+    (archive / "unchanged.jpg").write_bytes(unchanged_bytes)
+    (archive / "moved_orig.jpg").write_bytes(moved_bytes)
+    (archive / "lost.jpg").write_bytes(lost_bytes)
+    (archive / "bitrot.jpg").write_bytes(bitrot_old_bytes)
+
+    backup_db = tmp_path / "catalog-backup.db"
+    scan_catalog(backup_db, archive, label="Archive")
+
+    # Apply realistic year-later changes to the archive
+    (archive / "renamed").mkdir()
+    (archive / "moved_orig.jpg").rename(archive / "renamed" / "moved_new.jpg")
+    (archive / "lost.jpg").unlink()
+    # Flip a byte in bitrot.jpg (different SHA-256 at the same path)
+    (archive / "bitrot.jpg").write_bytes(bitrot_old_bytes + b"\x00corrupt")
+    (archive / "brand_new.jpg").write_bytes(
+        _build_synthetic_jpeg(
+            exif_bytes=_build_tiff_exif(dt_original="2024:05:05 12:00:00")
+        )
+    )
+
+    live_db = tmp_path / "catalog-live.db"
+    scan_catalog(live_db, archive, label="Archive")
+
+    app = create_app(
+        database_path=tmp_path / "bilder.db",
+        catalog_database_path=live_db,
+        base_path="/bilder",
+        static_dir=tmp_path / "none",
+    )
+
+    with TestClient(app) as client:
+        # Invalid non-SQLite payload rejected cleanly with HTTP 400
+        bad = client.post(
+            "/bilder/api/system/compare-backup",
+            content=b"not a sqlite file",
+            headers={"Content-Type": "application/octet-stream", "X-Filename": "bad.txt"},
+        )
+        assert bad.status_code == 400
+
+        resp = client.post(
+            "/bilder/api/system/compare-backup",
+            content=backup_db.read_bytes(),
+            headers={
+                "Content-Type": "application/octet-stream",
+                "X-Filename": "catalog-2025.db",
+            },
+        )
+        assert resp.status_code == 200
+        report = resp.json()
+        assert report["read_only"] is True
+        assert report["backup"]["label"] == "catalog-2025.db"
+        assert report["backup"]["files_present"] == 4
+        assert report["current"]["files_present"] == 4
+
+        ch = report["changes"]
+        assert ch["unchanged_count"] == 1
+        assert ch["added_count"] == 1
+        assert ch["added_samples"][0]["rel_path"] == "brand_new.jpg"
+        assert ch["lost_count"] == 1
+        assert ch["lost_samples"][0]["rel_path"] == "lost.jpg"
+        assert ch["moved_count"] == 1
+        assert ch["moved_samples"][0]["old_path"] == "moved_orig.jpg"
+        assert ch["moved_samples"][0]["new_path"] == "renamed/moved_new.jpg"
+        assert ch["modified_sha256_count"] == 1
+        assert ch["modified_sha256_samples"][0]["rel_path"] == "bitrot.jpg"
+        assert (
+            ch["modified_sha256_samples"][0]["old_sha256"]
+            != ch["modified_sha256_samples"][0]["new_sha256"]
+        )
+
+
+def test_inspector_hides_synthetic_fixture_by_default_and_respects_env(tmp_path, monkeypatch):
+    monkeypatch.delenv("BILDER_ENABLE_SYNTHETIC_DEMO", raising=False)
+    catalog_db = tmp_path / "catalog.db"
+    conn = connect_catalog(catalog_db)
+    try:
+        initialize_catalog(conn)
+    finally:
+        conn.close()
+
+    app = create_app(
+        database_path=tmp_path / "bilder.db",
+        catalog_database_path=catalog_db,
+        base_path="/bilder",
+        static_dir=tmp_path / "none",
+    )
+
+    with TestClient(app) as client:
+        meta = client.get("/bilder/api/inspector/meta").json()
+        assert meta["default_dataset"] == "catalog"
+        assert [d["id"] for d in meta["datasets"]] == ["catalog"]
+
+        # Explicit synthetic query still works for automated tests / demo
+        synth_dash = client.get("/bilder/api/inspector/dashboard?dataset=synthetic")
+        assert synth_dash.status_code == 200
+        assert synth_dash.json()["dataset"] == "synthetic"
+
+        monkeypatch.setenv("BILDER_ENABLE_SYNTHETIC_DEMO", "true")
+        meta_enabled = client.get("/bilder/api/inspector/meta").json()
+        assert [d["id"] for d in meta_enabled["datasets"]] == ["catalog", "synthetic"]
+
 

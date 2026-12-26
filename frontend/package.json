@@ -13,7 +13,8 @@
     "@types/sql.js": "^1.4.11",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
-    "sql.js": "^1.14.2"
+    "sql.js": "^1.14.2",
+    "world-atlas": "^2.0.2"
   },
   "devDependencies": {
     "@types/node": "^24.13.3",

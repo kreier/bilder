@@ -7,10 +7,13 @@ photo archive is strictly read-only and never modified.
 
 from __future__ import annotations
 
+import io
 import os
 import threading
 from pathlib import Path
 from typing import Any
+
+from .raw_preview import RAW_PREVIEW_EXTENSIONS, extract_embedded_jpeg
 
 try:
     from PIL import Image, ImageOps, features
@@ -38,20 +41,16 @@ def _output_format() -> tuple[str, str, str]:
     return "JPEG", ".jpg", "image/jpeg"
 
 
-def get_or_create_thumbnail(
-    source_path: Path,
+def save_pil_thumbnail(
+    pil_image: Any,
     *,
     cache_dir: Path,
     file_version_id: int,
     size: str = "thumb",
 ) -> tuple[Path, str] | None:
-    """Return (cached_path, media_type) for a photo FileVersion, generating lazily on cache miss.
+    """Save a cached thumbnail from an already-decoded, EXIF-oriented RGB PIL Image."""
 
-    Returns None when Pillow is unavailable or the source cannot be decoded (caller
-    may fall back gracefully to streaming the original file).
-    """
-
-    if not _HAS_PILLOW or Image is None or ImageOps is None:
+    if not _HAS_PILLOW or Image is None:
         return None
     preset = THUMBNAIL_PRESETS.get(size)
     if preset is None:
@@ -61,12 +60,77 @@ def get_or_create_thumbnail(
     pil_fmt, ext, media_type = _output_format()
     shard_dir = cache_dir / f"{file_version_id % 100:02d}"
     target = shard_dir / f"fv_{file_version_id}_{size}{ext}"
-
     if target.is_file() and target.stat().st_size > 0:
         return target, media_type
 
     try:
         shard_dir.mkdir(parents=True, exist_ok=True)
+        work = pil_image.copy()
+        if work.mode != "RGB":
+            work = work.convert("RGB")
+        resampling = getattr(Image, "Resampling", Image).LANCZOS
+        work.thumbnail((max_dim, max_dim), resampling)
+
+        tmp_name = f".tmp_{os.getpid()}_{threading.get_ident()}_{file_version_id}_{size}{ext}"
+        tmp_path = shard_dir / tmp_name
+        try:
+            save_kwargs: dict[str, Any] = {"quality": quality}
+            if pil_fmt == "JPEG":
+                save_kwargs["optimize"] = True
+                save_kwargs["progressive"] = True
+            elif pil_fmt == "WEBP":
+                save_kwargs["method"] = 4
+            work.save(tmp_path, format=pil_fmt, **save_kwargs)
+            os.replace(tmp_path, target)
+        except Exception:
+            tmp_path.unlink(missing_ok=True)
+            raise
+        return target, media_type
+    except Exception:
+        return None
+
+
+def get_or_create_thumbnail(
+    source_path: Path,
+    *,
+    cache_dir: Path,
+    file_version_id: int,
+    size: str = "thumb",
+) -> tuple[Path, str] | None:
+    """Return (cached_path, media_type) for a photo FileVersion, generating lazily on cache miss.
+
+    Supports both standard images and camera RAW files (via embedded JPEG extraction).
+    Returns None when Pillow is unavailable or the source cannot be decoded.
+    """
+
+    if not _HAS_PILLOW or Image is None or ImageOps is None:
+        return None
+    preset = THUMBNAIL_PRESETS.get(size)
+    if preset is None:
+        return None
+
+    max_dim, _quality = preset
+    _pil_fmt, ext, media_type = _output_format()
+    shard_dir = cache_dir / f"{file_version_id % 100:02d}"
+    target = shard_dir / f"fv_{file_version_id}_{size}{ext}"
+
+    if target.is_file() and target.stat().st_size > 0:
+        return target, media_type
+
+    try:
+        if source_path.suffix.lower() in RAW_PREVIEW_EXTENSIONS:
+            jpeg_bytes = extract_embedded_jpeg(source_path)
+            if not jpeg_bytes:
+                return None
+            with Image.open(io.BytesIO(jpeg_bytes)) as img:
+                oriented = ImageOps.exif_transpose(img)
+                return save_pil_thumbnail(
+                    oriented,
+                    cache_dir=cache_dir,
+                    file_version_id=file_version_id,
+                    size=size,
+                )
+
         with Image.open(source_path) as img:
             if img.format == "JPEG":
                 try:
@@ -74,30 +138,12 @@ def get_or_create_thumbnail(
                 except Exception:
                     pass
             oriented = ImageOps.exif_transpose(img)
-            if oriented.mode not in ("RGB", "L"):
-                oriented = oriented.convert("RGB")
-            elif oriented.mode == "L":
-                oriented = oriented.convert("RGB")
-
-            resampling = getattr(Image, "Resampling", Image).LANCZOS
-            oriented.thumbnail((max_dim, max_dim), resampling)
-
-            tmp_name = f".tmp_{os.getpid()}_{threading.get_ident()}_{file_version_id}_{size}{ext}"
-            tmp_path = shard_dir / tmp_name
-            try:
-                save_kwargs: dict[str, Any] = {"quality": quality}
-                if pil_fmt == "JPEG":
-                    save_kwargs["optimize"] = True
-                    save_kwargs["progressive"] = True
-                elif pil_fmt == "WEBP":
-                    save_kwargs["method"] = 4
-                oriented.save(tmp_path, format=pil_fmt, **save_kwargs)
-                os.replace(tmp_path, target)
-            except Exception:
-                tmp_path.unlink(missing_ok=True)
-                raise
-
-        return target, media_type
+            return save_pil_thumbnail(
+                oriented,
+                cache_dir=cache_dir,
+                file_version_id=file_version_id,
+                size=size,
+            )
     except Exception:
         return None
 

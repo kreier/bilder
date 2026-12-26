@@ -606,9 +606,35 @@ export interface EventsListResponse {
     events: InspectorEvent[];
 }
 
+export interface DatabaseTableStructure {
+    name: string;
+    row_count: number;
+    column_count: number;
+    columns: string[];
+    index_count: number;
+    table_bytes: number | null;
+    index_bytes: number | null;
+    total_bytes: number | null;
+}
+
+export interface DatabaseStructureInfo {
+    sqlite_version: string;
+    page_size: number;
+    page_count: number;
+    freelist_count: number;
+    allocated_bytes: number;
+    journal_mode: string;
+    dbstat_available: boolean;
+    table_count: number;
+    index_count: number;
+    total_rows: number;
+    tables: DatabaseTableStructure[];
+}
+
 export interface ConfigurationViewResponse {
     dataset: string;
     database: string;
+    database_size_bytes?: number | null;
     scan_roots: Array<{
         id: number;
         path: string;
@@ -633,6 +659,7 @@ export interface ConfigurationViewResponse {
             completed_at: string | null;
         }>;
     }>;
+    database_structure?: DatabaseStructureInfo;
 }
 
 function buildQuery(params: Record<string, string | number | boolean | undefined | null>): string {

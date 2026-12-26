@@ -16,6 +16,10 @@ import {
     JsonBlock,
     monoStyle,
     StatusBadge,
+    tableCardStyle,
+    tableStyle,
+    tdStyle,
+    thStyle,
     type NavigateInspectorFn,
 } from "./shared";
 
@@ -101,6 +105,277 @@ export function ConfigurationView({
                             {systemInfo.source.read_only_mode ? ", read-only" : ""})
                         </dd>
                     </dl>
+                </section>
+            )}
+
+            {config.database_structure && (
+                <section>
+                    <div
+                        style={{
+                            display: "flex",
+                            justifyContent: "space-between",
+                            alignItems: "baseline",
+                            gap: "12px",
+                            flexWrap: "wrap",
+                            marginBottom: "10px",
+                        }}
+                    >
+                        <h2 style={{ margin: 0, fontSize: "16px" }}>
+                            SQLite Embedded Structure (
+                            {config.database_structure.table_count} tables ·{" "}
+                            {config.database_structure.total_rows.toLocaleString()}{" "}
+                            rows)
+                        </h2>
+                        <div
+                            style={{
+                                fontSize: "12px",
+                                color: "#64748b",
+                                ...monoStyle,
+                            }}
+                        >
+                            SQLite {config.database_structure.sqlite_version} ·{" "}
+                            {config.database_structure.page_count.toLocaleString()}{" "}
+                            pages ×{" "}
+                            {config.database_structure.page_size.toLocaleString()}{" "}
+                            B (
+                            {(
+                                config.database_structure.allocated_bytes / 1024
+                            ).toLocaleString(undefined, {
+                                maximumFractionDigits: 1,
+                            })}{" "}
+                            KB) · {config.database_structure.index_count}{" "}
+                            indexes · journal:{" "}
+                            {config.database_structure.journal_mode}
+                            {config.database_structure.freelist_count > 0
+                                ? ` · ${config.database_structure.freelist_count} free pages`
+                                : ""}
+                        </div>
+                    </div>
+
+                    <div style={{ ...tableCardStyle, overflowX: "auto" }}>
+                        <table style={tableStyle}>
+                            <thead>
+                                <tr>
+                                    <th style={thStyle}>Table</th>
+                                    <th style={{ ...thStyle, textAlign: "right" }}>
+                                        Rows
+                                    </th>
+                                    <th style={{ ...thStyle, textAlign: "right" }}>
+                                        Cols / Idx
+                                    </th>
+                                    {config.database_structure
+                                        .dbstat_available && (
+                                        <>
+                                            <th
+                                                style={{
+                                                    ...thStyle,
+                                                    textAlign: "right",
+                                                }}
+                                            >
+                                                Table KB
+                                            </th>
+                                            <th
+                                                style={{
+                                                    ...thStyle,
+                                                    textAlign: "right",
+                                                }}
+                                            >
+                                                Index KB
+                                            </th>
+                                            <th
+                                                style={{
+                                                    ...thStyle,
+                                                    textAlign: "right",
+                                                }}
+                                            >
+                                                Total KB
+                                            </th>
+                                            <th style={thStyle}>Share</th>
+                                        </>
+                                    )}
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {(() => {
+                                    const allocBytes = Math.max(
+                                        1,
+                                        config.database_structure
+                                            .allocated_bytes,
+                                    );
+                                    return config.database_structure.tables.map(
+                                        (tbl) => {
+                                            const sharePct =
+                                                tbl.total_bytes !== null
+                                                    ? (tbl.total_bytes /
+                                                          allocBytes) *
+                                                      100
+                                                    : 0;
+                                            return (
+                                                <tr key={tbl.name}>
+                                                    <td
+                                                        style={{
+                                                            ...tdStyle,
+                                                            ...monoStyle,
+                                                            fontWeight: 600,
+                                                        }}
+                                                        title={`Columns: ${tbl.columns.join(", ")}`}
+                                                    >
+                                                        {tbl.name}
+                                                    </td>
+                                                    <td
+                                                        style={{
+                                                            ...tdStyle,
+                                                            ...monoStyle,
+                                                            textAlign: "right",
+                                                        }}
+                                                    >
+                                                        {tbl.row_count.toLocaleString()}
+                                                    </td>
+                                                    <td
+                                                        style={{
+                                                            ...tdStyle,
+                                                            ...monoStyle,
+                                                            textAlign: "right",
+                                                            color: "#64748b",
+                                                        }}
+                                                    >
+                                                        {tbl.column_count} /{" "}
+                                                        {tbl.index_count}
+                                                    </td>
+                                                    {config.database_structure
+                                                        ?.dbstat_available && (
+                                                        <>
+                                                            <td
+                                                                style={{
+                                                                    ...tdStyle,
+                                                                    ...monoStyle,
+                                                                    textAlign:
+                                                                        "right",
+                                                                    color: "#475569",
+                                                                }}
+                                                            >
+                                                                {tbl.table_bytes !==
+                                                                null
+                                                                    ? (
+                                                                          tbl.table_bytes /
+                                                                          1024
+                                                                      ).toLocaleString(
+                                                                          undefined,
+                                                                          {
+                                                                              maximumFractionDigits: 1,
+                                                                          },
+                                                                      )
+                                                                    : "—"}
+                                                            </td>
+                                                            <td
+                                                                style={{
+                                                                    ...tdStyle,
+                                                                    ...monoStyle,
+                                                                    textAlign:
+                                                                        "right",
+                                                                    color: "#475569",
+                                                                }}
+                                                            >
+                                                                {tbl.index_bytes !==
+                                                                null
+                                                                    ? (
+                                                                          tbl.index_bytes /
+                                                                          1024
+                                                                      ).toLocaleString(
+                                                                          undefined,
+                                                                          {
+                                                                              maximumFractionDigits: 1,
+                                                                          },
+                                                                      )
+                                                                    : "—"}
+                                                            </td>
+                                                            <td
+                                                                style={{
+                                                                    ...tdStyle,
+                                                                    ...monoStyle,
+                                                                    textAlign:
+                                                                        "right",
+                                                                    fontWeight: 700,
+                                                                }}
+                                                            >
+                                                                {tbl.total_bytes !==
+                                                                null
+                                                                    ? (
+                                                                          tbl.total_bytes /
+                                                                          1024
+                                                                      ).toLocaleString(
+                                                                          undefined,
+                                                                          {
+                                                                              maximumFractionDigits: 1,
+                                                                          },
+                                                                      )
+                                                                    : "—"}
+                                                            </td>
+                                                            <td
+                                                                style={{
+                                                                    ...tdStyle,
+                                                                    minWidth:
+                                                                        "110px",
+                                                                }}
+                                                            >
+                                                                <div
+                                                                    style={{
+                                                                        display:
+                                                                            "flex",
+                                                                        alignItems:
+                                                                            "center",
+                                                                        gap: "6px",
+                                                                    }}
+                                                                >
+                                                                    <div
+                                                                        style={{
+                                                                            flex: 1,
+                                                                            height: "6px",
+                                                                            borderRadius:
+                                                                                "999px",
+                                                                            background:
+                                                                                "#f1f5f9",
+                                                                            overflow:
+                                                                                "hidden",
+                                                                        }}
+                                                                    >
+                                                                        <div
+                                                                            style={{
+                                                                                width: `${Math.min(100, Math.max(sharePct > 0 ? 2 : 0, sharePct))}%`,
+                                                                                height: "100%",
+                                                                                background:
+                                                                                    "#2563eb",
+                                                                            }}
+                                                                        />
+                                                                    </div>
+                                                                    <span
+                                                                        style={{
+                                                                            fontSize:
+                                                                                "11px",
+                                                                            color: "#64748b",
+                                                                            minWidth:
+                                                                                "34px",
+                                                                            textAlign:
+                                                                                "right",
+                                                                        }}
+                                                                    >
+                                                                        {sharePct.toFixed(
+                                                                            1,
+                                                                        )}
+                                                                        %
+                                                                    </span>
+                                                                </div>
+                                                            </td>
+                                                        </>
+                                                    )}
+                                                </tr>
+                                            );
+                                        },
+                                    );
+                                })()}
+                            </tbody>
+                        </table>
+                    </div>
                 </section>
             )}
 

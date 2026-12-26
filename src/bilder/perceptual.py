@@ -242,7 +242,12 @@ def _signature_from_rgb_buffer(
 # ---------------------------------------------------------------------------
 
 
-def _compute_with_pillow(path: Path) -> VisualSignature | None:
+def _compute_with_pillow(
+    path: Path,
+    *,
+    thumbnail_cache_dir: Path | None = None,
+    file_version_id: int | None = None,
+) -> VisualSignature | None:
     if Image is None or ImageOps is None:
         return None
     try:
@@ -250,11 +255,27 @@ def _compute_with_pillow(path: Path) -> VisualSignature | None:
             # Fast libjpeg subsampled decode for large camera JPEGs
             if img.format == "JPEG":
                 try:
-                    img.draft("RGB", (64, 64))
+                    draft_target = (
+                        (800, 800)
+                        if thumbnail_cache_dir is not None and file_version_id is not None
+                        else (64, 64)
+                    )
+                    img.draft("RGB", draft_target)
                 except Exception:
                     pass
             transposed = ImageOps.exif_transpose(img)
             rgb_img = transposed.convert("RGB")
+
+            # Warm 400px thumbnail cache during the same decode when requested
+            if thumbnail_cache_dir is not None and file_version_id is not None:
+                from .thumbnails import save_pil_thumbnail
+
+                save_pil_thumbnail(
+                    rgb_img,
+                    cache_dir=thumbnail_cache_dir,
+                    file_version_id=file_version_id,
+                    size="thumb",
+                )
 
             resampling = getattr(Image, "Resampling", Image).LANCZOS
             small32 = rgb_img.resize((32, 32), resampling)
@@ -441,14 +462,23 @@ def _compute_with_stdlib(path: Path) -> VisualSignature | None:
     return _signature_from_rgb_buffer(pixels, width, height, decoder="stdlib")
 
 
-def compute_visual_signature(path: Path) -> VisualSignature | None:
+def compute_visual_signature(
+    path: Path,
+    *,
+    thumbnail_cache_dir: Path | None = None,
+    file_version_id: int | None = None,
+) -> VisualSignature | None:
     """Compute perceptual hashes + color signature for an image file, or None if undecodable."""
 
     if not path.is_file():
         return None
 
     if _HAS_PILLOW:
-        sig = _compute_with_pillow(path)
+        sig = _compute_with_pillow(
+            path,
+            thumbnail_cache_dir=thumbnail_cache_dir,
+            file_version_id=file_version_id,
+        )
         if sig is not None:
             return sig
 

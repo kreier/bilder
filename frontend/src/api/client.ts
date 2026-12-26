@@ -150,6 +150,12 @@ export interface ScanJobStatus {
     source_name: string | null;
     scan_session_id: number | null;
     files_processed: number;
+    files_total?: number;
+    phase_processed?: number;
+    phase_total?: number;
+    progress_percent?: number | null;
+    items_per_second?: number | null;
+    eta_seconds?: number | null;
     bytes_hashed: number;
     current_file: string | null;
     phase?: string | null;
@@ -329,12 +335,196 @@ export function getCurationExportUrl(): string {
     return `${API_BASE_URL}/api/system/export/curation`;
 }
 
+export interface CurationImportResult {
+    collections_restored: number;
+    collection_links_added: number;
+    tags_added: number;
+    people_added: number;
+    overrides_applied: number;
+    proposals_updated: number;
+    unmatched_refs: number;
+}
+
+export async function importCurationSnapshot(
+    payload: unknown,
+): Promise<CurationImportResult> {
+    return request<CurationImportResult>("/api/system/import/curation", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+    });
+}
+
+export interface BackupSnapshotSummary {
+    label: string;
+    database_size_bytes: number;
+    photos_total: number;
+    photos_active: number;
+    files_present: number;
+    files_missing: number;
+    total_bytes: number;
+    scan_roots: number;
+    scan_runs: number;
+    latest_scan_at: string | null;
+    photos_with_gps: number;
+    manual_overrides: number;
+    collections: number;
+    tags: number;
+    people: number;
+}
+
+export interface BackupCompareFileSample {
+    rel_path: string;
+    root_path: string;
+    sha256: string;
+    size_bytes: number;
+}
+
+export interface BackupCompareModifiedSample {
+    rel_path: string;
+    root_path: string;
+    old_sha256: string;
+    new_sha256: string;
+    old_size_bytes: number;
+    new_size_bytes: number;
+}
+
+export interface BackupCompareMovedSample {
+    old_path: string;
+    new_path: string;
+    sha256: string;
+    size_bytes: number;
+    kind: "moved" | "retained_elsewhere" | string;
+}
+
+export interface BackupCompareResult {
+    read_only: boolean;
+    root_path_remapped: boolean;
+    backup: BackupSnapshotSummary;
+    current: BackupSnapshotSummary;
+    delta: {
+        photos_active: number;
+        files_present: number;
+        total_bytes: number;
+        database_size_bytes: number;
+        photos_with_gps: number;
+        collections: number;
+        tags: number;
+        people: number;
+        manual_overrides: number;
+    };
+    changes: {
+        unchanged_count: number;
+        unchanged_bytes: number;
+        added_count: number;
+        added_bytes: number;
+        added_samples: BackupCompareFileSample[];
+        lost_count: number;
+        lost_bytes: number;
+        lost_samples: BackupCompareFileSample[];
+        moved_count: number;
+        retained_elsewhere_count: number;
+        moved_samples: BackupCompareMovedSample[];
+        modified_sha256_count: number;
+        modified_sha256_samples: BackupCompareModifiedSample[];
+    };
+}
+
+export async function compareCatalogBackup(
+    file: File,
+): Promise<BackupCompareResult> {
+    const buffer = await file.arrayBuffer();
+    return request<BackupCompareResult>("/api/system/compare-backup", {
+        method: "POST",
+        headers: {
+            "Content-Type": "application/octet-stream",
+            "X-Filename": file.name,
+        },
+        body: buffer,
+    });
+}
+
 export async function clearThumbnailCache(): Promise<{
     removed_files: number;
     freed_bytes: number;
     cache: ThumbnailCacheStats;
 }> {
     return request("/api/system/thumbnails/clear", { method: "POST" });
+}
+
+export interface ArchiveStatistics {
+    archive: {
+        photos_total: number;
+        photos_active: number;
+        photos_missing: number;
+        photos_quarantined: number;
+        files_total: number;
+        files_present: number;
+        files_missing: number;
+        file_versions: number;
+        exact_duplicate_files: number;
+        multi_file_photos: number;
+        total_archive_bytes: number;
+        avg_file_bytes: number;
+        database_size_bytes: number;
+        scan_roots: number;
+        scan_runs: number;
+        oldest_captured_at: string | null;
+        newest_captured_at: string | null;
+        year_span_count: number;
+    };
+    thumbnails: {
+        path: string;
+        enabled: boolean;
+        format: string;
+        file_count: number;
+        grid_thumb_count: number;
+        total_bytes: number;
+        coverage_percent: number;
+    };
+    metadata: {
+        observations: number;
+        photos_with_gps: number;
+        gps_percent: number;
+        photos_with_conflicts: number;
+        date_sources: {
+            camera_or_manual: number;
+            filesystem_only: number;
+            undated: number;
+        };
+    };
+    curation: {
+        collections: number;
+        tags: number;
+        people: number;
+        manual_overrides: number;
+    };
+    analysis: {
+        fingerprinted_photos: number;
+        coverage_percent: number;
+        clusters_by_type: Record<string, number>;
+        proposals_by_status: Record<string, number>;
+    };
+    cameras: Array<{ name: string; count: number }>;
+    lenses: Array<{ name: string; count: number }>;
+    formats: Array<{ format: string; count: number; total_bytes: number }>;
+    findings_by_classification: Array<{ classification: string; count: number }>;
+    years: Array<{ year: string; count: number }>;
+    months_seasonality: Array<{ month: string; count: number }>;
+    exposure: {
+        focal_length: Array<{ label: string; count: number }>;
+        iso: Array<{ label: string; count: number }>;
+        aperture: Array<{ label: string; count: number }>;
+    };
+}
+
+export async function getArchiveStatistics(): Promise<ArchiveStatistics> {
+    if (FORCE_WASM) {
+        throw new Error(
+            "Detailed archive statistics require the self-hosted Bilder backend.",
+        );
+    }
+    return request<ArchiveStatistics>("/api/statistics");
 }
 
 export async function getSystemInfo(): Promise<SystemInfo> {
@@ -349,7 +539,7 @@ export async function getUpdateStatus(refresh = false): Promise<UpdateStatus> {
     if (FORCE_WASM) {
         return {
             repo: "kreier/bilder",
-            current_version: "0.8.1",
+            current_version: "0.9.0",
             latest_version: null,
             latest_tag: null,
             release_name: null,

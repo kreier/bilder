@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import threading
+import time
+from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -23,6 +25,52 @@ from .sources import (
 
 def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+class _RateTracker:
+    """Sliding-window throughput & ETA estimator that resets automatically per phase."""
+
+    def __init__(self, window_seconds: float = 30.0) -> None:
+        self._window = window_seconds
+        self._phase: str | None = None
+        self._samples: deque[tuple[float, int]] = deque()
+
+    def update(
+        self,
+        *,
+        phase: str | None,
+        processed: int,
+        total: int,
+    ) -> tuple[float | None, float | None, int | None]:
+        """Return (progress_percent, items_per_second, eta_seconds)."""
+
+        now = time.monotonic()
+        if phase != self._phase:
+            self._phase = phase
+            self._samples.clear()
+
+        if not self._samples or (now - self._samples[-1][0] >= 0.25) or processed != self._samples[-1][1]:
+            self._samples.append((now, processed))
+        while len(self._samples) > 2 and (now - self._samples[0][0]) > self._window:
+            self._samples.popleft()
+
+        progress_pct: float | None = None
+        if total > 0:
+            progress_pct = round(min(100.0, max(0.0, (processed / total) * 100.0)), 1)
+
+        rate: float | None = None
+        eta_seconds: int | None = None
+        if len(self._samples) >= 2:
+            t0, c0 = self._samples[0]
+            t1, c1 = self._samples[-1]
+            dt = t1 - t0
+            dc = c1 - c0
+            if dt >= 0.5 and dc > 0:
+                rate = round(dc / dt, 1)
+                if total > 0 and processed <= total:
+                    eta_seconds = int(round((total - processed) / (dc / dt)))
+
+        return progress_pct, rate, eta_seconds
 
 
 ESTIMATE_CACHE_SCHEMA = """
@@ -81,6 +129,12 @@ class BackgroundJobManager:
             "source_name": None,
             "scan_session_id": None,
             "files_processed": 0,
+            "files_total": 0,
+            "phase_processed": 0,
+            "phase_total": 0,
+            "progress_percent": None,
+            "items_per_second": None,
+            "eta_seconds": None,
             "bytes_hashed": 0,
             "current_file": None,
             "phase": None,
@@ -97,6 +151,9 @@ class BackgroundJobManager:
             "phase_detail": None,
             "photos_processed": 0,
             "total_photos": 0,
+            "progress_percent": None,
+            "items_per_second": None,
+            "eta_seconds": None,
             "current_photo": None,
             "started_at": None,
             "completed_at": None,
@@ -339,6 +396,12 @@ class BackgroundJobManager:
                 "source_name": effective_name,
                 "scan_session_id": None,
                 "files_processed": 0,
+                "files_total": 0,
+                "phase_processed": 0,
+                "phase_total": 0,
+                "progress_percent": None,
+                "items_per_second": None,
+                "eta_seconds": None,
                 "bytes_hashed": 0,
                 "current_file": None,
                 "phase": "discovering",
@@ -349,13 +412,27 @@ class BackgroundJobManager:
             }
             snapshot = dict(self._scan_state)
 
+        scan_rate = _RateTracker(window_seconds=30.0)
+
         def on_progress(progress: dict[str, Any]) -> None:
+            phase = progress.get("phase")
+            p_done = int(progress.get("phase_processed", progress.get("files_processed", 0)))
+            p_tot = int(progress.get("phase_total", progress.get("files_total", 0)))
+            pct, rate, eta = scan_rate.update(
+                phase=phase, processed=p_done, total=p_tot
+            )
             with self._lock:
                 self._scan_state["scan_session_id"] = progress["scan_session_id"]
                 self._scan_state["files_processed"] = progress["files_processed"]
+                self._scan_state["files_total"] = progress.get("files_total", 0)
+                self._scan_state["phase_processed"] = p_done
+                self._scan_state["phase_total"] = p_tot
+                self._scan_state["progress_percent"] = pct
+                self._scan_state["items_per_second"] = rate
+                self._scan_state["eta_seconds"] = eta
                 self._scan_state["bytes_hashed"] = progress["bytes_hashed"]
                 self._scan_state["current_file"] = progress["current_file"]
-                self._scan_state["phase"] = progress.get("phase")
+                self._scan_state["phase"] = phase
                 self._scan_state["phase_detail"] = progress.get("phase_detail")
 
         def worker() -> None:
@@ -374,6 +451,8 @@ class BackgroundJobManager:
                     self._scan_state["current_file"] = None
                     self._scan_state["phase"] = None
                     self._scan_state["phase_detail"] = None
+                    self._scan_state["progress_percent"] = 100.0
+                    self._scan_state["eta_seconds"] = 0
                     self._scan_state["completed_at"] = _utc_now()
             except Phase2ScanCancelledError as exc:
                 with self._lock:
@@ -381,6 +460,7 @@ class BackgroundJobManager:
                     self._scan_state["current_file"] = None
                     self._scan_state["phase"] = None
                     self._scan_state["phase_detail"] = None
+                    self._scan_state["eta_seconds"] = None
                     self._scan_state["completed_at"] = _utc_now()
                     self._scan_state["error"] = str(exc)
             except Exception as exc:
@@ -389,6 +469,7 @@ class BackgroundJobManager:
                     self._scan_state["current_file"] = None
                     self._scan_state["phase"] = None
                     self._scan_state["phase_detail"] = None
+                    self._scan_state["eta_seconds"] = None
                     self._scan_state["completed_at"] = _utc_now()
                     self._scan_state["error"] = str(exc)
 
@@ -420,6 +501,8 @@ class BackgroundJobManager:
         burst_window_seconds: int = 10,
         event_window_hours: int = 3,
         recompute_signatures: bool = False,
+        warm_thumbnails: bool = False,
+        thumbnail_cache_dir: Path | None = None,
     ) -> dict[str, Any]:
         with self._lock:
             if self._analysis_state["status"] == "running":
@@ -430,9 +513,12 @@ class BackgroundJobManager:
             self._analysis_state = {
                 "status": "running",
                 "phase": "fingerprinting",
-                "phase_detail": "Starting Phase 6 analysis…",
+                "phase_detail": "Starting analysis…",
                 "photos_processed": 0,
                 "total_photos": 0,
+                "progress_percent": None,
+                "items_per_second": None,
+                "eta_seconds": None,
                 "current_photo": None,
                 "started_at": _utc_now(),
                 "completed_at": None,
@@ -441,12 +527,23 @@ class BackgroundJobManager:
             }
             snapshot = dict(self._analysis_state)
 
+        analysis_rate = _RateTracker(window_seconds=30.0)
+
         def on_progress(progress: dict[str, Any]) -> None:
+            phase = progress.get("phase")
+            done = int(progress.get("photos_processed", 0))
+            tot = int(progress.get("total_photos", 0))
+            pct, rate, eta = analysis_rate.update(
+                phase=phase, processed=done, total=tot
+            )
             with self._lock:
-                self._analysis_state["phase"] = progress.get("phase")
+                self._analysis_state["phase"] = phase
                 self._analysis_state["phase_detail"] = progress.get("phase_detail")
-                self._analysis_state["photos_processed"] = progress.get("photos_processed", 0)
-                self._analysis_state["total_photos"] = progress.get("total_photos", 0)
+                self._analysis_state["photos_processed"] = done
+                self._analysis_state["total_photos"] = tot
+                self._analysis_state["progress_percent"] = pct
+                self._analysis_state["items_per_second"] = rate
+                self._analysis_state["eta_seconds"] = eta
                 self._analysis_state["current_photo"] = progress.get("current_photo")
 
         def worker() -> None:
@@ -459,6 +556,8 @@ class BackgroundJobManager:
                     burst_window_seconds=burst_window_seconds,
                     event_window_hours=event_window_hours,
                     recompute_signatures=recompute_signatures,
+                    warm_thumbnails=warm_thumbnails,
+                    thumbnail_cache_dir=thumbnail_cache_dir,
                     progress_callback=on_progress,
                     cancel_event=cancel_event,
                 )
@@ -467,6 +566,8 @@ class BackgroundJobManager:
                     self._analysis_state["phase"] = None
                     self._analysis_state["phase_detail"] = None
                     self._analysis_state["current_photo"] = None
+                    self._analysis_state["progress_percent"] = 100.0
+                    self._analysis_state["eta_seconds"] = 0
                     self._analysis_state["completed_at"] = _utc_now()
                     self._analysis_state["result"] = result
             except AnalysisCancelledError as exc:
@@ -475,6 +576,7 @@ class BackgroundJobManager:
                     self._analysis_state["phase"] = None
                     self._analysis_state["phase_detail"] = None
                     self._analysis_state["current_photo"] = None
+                    self._analysis_state["eta_seconds"] = None
                     self._analysis_state["completed_at"] = _utc_now()
                     self._analysis_state["error"] = str(exc)
             except Exception as exc:
@@ -483,6 +585,7 @@ class BackgroundJobManager:
                     self._analysis_state["phase"] = None
                     self._analysis_state["phase_detail"] = None
                     self._analysis_state["current_photo"] = None
+                    self._analysis_state["eta_seconds"] = None
                     self._analysis_state["completed_at"] = _utc_now()
                     self._analysis_state["error"] = str(exc)
             finally:

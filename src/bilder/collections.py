@@ -12,6 +12,8 @@ from pathlib import Path
 from typing import Any
 
 from .catalog import VALID_PHOTO_STATUSES, initialize_catalog, utc_now
+from .metadata import set_manual_metadata
+from .raw_preview import RAW_PREVIEW_EXTENSIONS
 
 PREVIEWABLE_EXTENSIONS: dict[str, str] = {
     ".jpg": "image/jpeg",
@@ -145,7 +147,10 @@ def _hydrate_photo_cards(
         )
         previewable = any(
             f["state"] == "present"
-            and Path(str(f["filename"])).suffix.lower() in PREVIEWABLE_EXTENSIONS
+            and (
+                Path(str(f["filename"])).suffix.lower() in PREVIEWABLE_EXTENSIONS
+                or Path(str(f["filename"])).suffix.lower() in RAW_PREVIEW_EXTENSIONS
+            )
             for f in pfiles
         )
         xmp_keywords = _parse_json_list(r["keywords_json"])
@@ -1110,6 +1115,321 @@ def export_curation_snapshot(
     }
 
 
+def import_curation_snapshot(
+    connection: sqlite3.Connection,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    """Idempotently restore exported collections, tags, people, overrides, and proposal decisions.
+
+    Matches photos robustly by exact sha256 first (survives total DB rebuilds),
+    then falls back to rel_path, then original photo_id.
+    """
+
+    if not isinstance(payload, dict):
+        raise CollectionValidationError("Curation snapshot must be a JSON object.")
+
+    initialize_catalog(connection)
+
+    # Preload resolution maps: sha256 -> photo_id, rel_path -> photo_id, valid photo_ids
+    photo_by_sha: dict[str, int] = {}
+    photo_by_rel: dict[str, int] = {}
+    for r in connection.execute(
+        """
+        SELECT f.photo_id, f.rel_path, fv.sha256
+        FROM file f
+        LEFT JOIN file_version fv ON fv.id = (
+            SELECT MAX(fv2.id) FROM file_version fv2 WHERE fv2.file_id = f.id
+        )
+        ORDER BY CASE WHEN f.state = 'present' THEN 0 ELSE 1 END, f.id ASC
+        """
+    ).fetchall():
+        pid = int(r["photo_id"])
+        if r["sha256"] and str(r["sha256"]) not in photo_by_sha:
+            photo_by_sha[str(r["sha256"])] = pid
+        if r["rel_path"] and str(r["rel_path"]) not in photo_by_rel:
+            photo_by_rel[str(r["rel_path"])] = pid
+
+    existing_photo_ids = {
+        int(r["id"]) for r in connection.execute("SELECT id FROM photo").fetchall()
+    }
+
+    unmatched_refs = 0
+
+    def _resolve_ref(ref: dict[str, Any]) -> int | None:
+        nonlocal unmatched_refs
+        sha = ref.get("sha256")
+        if sha and str(sha) in photo_by_sha:
+            return photo_by_sha[str(sha)]
+        rel = ref.get("rel_path")
+        if rel and str(rel) in photo_by_rel:
+            return photo_by_rel[str(rel)]
+        pid = ref.get("photo_id")
+        if isinstance(pid, int) and pid in existing_photo_ids:
+            return pid
+        unmatched_refs += 1
+        return None
+
+    collections_restored = 0
+    collection_links_added = 0
+    existing_cols = {
+        str(r["name"]).lower(): int(r["id"])
+        for r in connection.execute("SELECT id, name FROM collection").fetchall()
+    }
+    for col in payload.get("collections") or []:
+        if not isinstance(col, dict) or not col.get("name"):
+            continue
+        cname = str(col["name"]).strip()
+        if not cname:
+            continue
+        col_id = existing_cols.get(cname.lower())
+        if col_id is None:
+            created = create_collection(
+                connection,
+                name=cname,
+                description=col.get("description"),
+            )
+            col_id = int(created["id"])
+            existing_cols[cname.lower()] = col_id
+            collections_restored += 1
+        matched_pids: list[int] = []
+        for pref in col.get("photos") or []:
+            if isinstance(pref, dict):
+                resolved_pid = _resolve_ref(pref)
+                if resolved_pid is not None:
+                    matched_pids.append(resolved_pid)
+        if matched_pids:
+            added = add_photos_to_collection(connection, col_id, matched_pids)
+            collection_links_added += int(added["added_count"])
+
+    tags_added = 0
+    for item in payload.get("manual_tags") or []:
+        if not isinstance(item, dict) or not item.get("tag"):
+            continue
+        pid = _resolve_ref(item)
+        if pid is None:
+            continue
+        res = bulk_add_tag(connection, [pid], str(item["tag"]))
+        tags_added += int(res["added_count"])
+
+    people_added = 0
+    for item in payload.get("people") or []:
+        if not isinstance(item, dict) or not item.get("person"):
+            continue
+        pid = _resolve_ref(item)
+        if pid is None:
+            continue
+        res = bulk_add_person(connection, [pid], str(item["person"]))
+        people_added += int(res["added_count"])
+
+    overrides_applied = 0
+    for item in payload.get("manual_metadata_overrides") or []:
+        if (
+            not isinstance(item, dict)
+            or not item.get("field_name")
+            or item.get("value_text") is None
+        ):
+            continue
+        pid = _resolve_ref(item)
+        if pid is None:
+            continue
+        try:
+            set_manual_metadata(
+                connection,
+                photo_id=pid,
+                field_name=str(item["field_name"]),
+                value=str(item["value_text"]),
+                note="Restored from curation JSON import",
+            )
+            overrides_applied += 1
+        except Exception:
+            continue
+
+    proposals_updated = 0
+    for item in payload.get("proposal_decisions") or []:
+        if not isinstance(item, dict) or not item.get("dedupe_key"):
+            continue
+        status = str(item.get("status") or "")
+        if status not in {"accepted", "dismissed"}:
+            continue
+        cur = connection.execute(
+            """
+            UPDATE analysis_proposal
+            SET status = ?,
+                decided_at = COALESCE(?, ?),
+                decided_by = COALESCE(?, 'import')
+            WHERE dedupe_key = ?
+              AND status = 'pending'
+            """,
+            (
+                status,
+                item.get("decided_at"),
+                utc_now(),
+                item.get("decided_by"),
+                str(item["dedupe_key"]),
+            ),
+        )
+        proposals_updated += int(cur.rowcount)
+    connection.commit()
+
+    return {
+        "collections_restored": collections_restored,
+        "collection_links_added": collection_links_added,
+        "tags_added": tags_added,
+        "people_added": people_added,
+        "overrides_applied": overrides_applied,
+        "proposals_updated": proposals_updated,
+        "unmatched_refs": unmatched_refs,
+    }
+
+
+# ---------------------------------------------------------------------------
+# 5. GPS Spatial Clustering & Map Exploration
+# ---------------------------------------------------------------------------
+
+MAP_ZOOM_GRIDS: dict[str, float] = {
+    "world": 8.0,
+    "region": 2.0,
+    "local": 0.25,
+    "street": 0.02,
+}
+
+
+def get_map_clusters(
+    connection: sqlite3.Connection,
+    *,
+    zoom: str = "world",
+) -> dict[str, Any]:
+    """Group GPS-tagged active Photos into spatial clusters without external services."""
+
+    initialize_catalog(connection)
+    grid = MAP_ZOOM_GRIDS.get(zoom)
+    if grid is None:
+        raise CollectionValidationError(
+            "zoom must be 'world', 'region', 'local', or 'street'."
+        )
+
+    rows = connection.execute(
+        """
+        SELECT
+            CAST(FLOOR(pm.gps_latitude / ?) AS INTEGER) AS lat_bucket,
+            CAST(FLOOR(pm.gps_longitude / ?) AS INTEGER) AS lon_bucket,
+            COUNT(*) AS count,
+            AVG(pm.gps_latitude) AS center_lat,
+            AVG(pm.gps_longitude) AS center_lon,
+            MIN(pm.gps_latitude) AS min_lat,
+            MAX(pm.gps_latitude) AS max_lat,
+            MIN(pm.gps_longitude) AS min_lon,
+            MAX(pm.gps_longitude) AS max_lon,
+            MIN(pm.captured_at) AS min_date,
+            MAX(pm.captured_at) AS max_date,
+            MIN(p.id) AS representative_photo_id
+        FROM photo p
+        JOIN photo_metadata pm ON pm.photo_id = p.id
+        WHERE p.status = 'active'
+          AND pm.has_gps = 1
+          AND pm.gps_latitude IS NOT NULL
+          AND pm.gps_longitude IS NOT NULL
+        GROUP BY lat_bucket, lon_bucket
+        ORDER BY count DESC, center_lat ASC
+        """,
+        (grid, grid),
+    ).fetchall()
+
+    total_gps = sum(int(r["count"]) for r in rows)
+    clusters = [
+        {
+            "id": f"{r['lat_bucket']}:{r['lon_bucket']}",
+            "count": int(r["count"]),
+            "lat": round(float(r["center_lat"]), 5),
+            "lon": round(float(r["center_lon"]), 5),
+            "bounds": {
+                "lat_min": round(float(r["min_lat"]) - 0.0001, 5),
+                "lat_max": round(float(r["max_lat"]) + 0.0001, 5),
+                "lon_min": round(float(r["min_lon"]) - 0.0001, 5),
+                "lon_max": round(float(r["max_lon"]) + 0.0001, 5),
+            },
+            "min_date": r["min_date"],
+            "max_date": r["max_date"],
+            "representative_photo_id": int(r["representative_photo_id"]),
+        }
+        for r in rows
+    ]
+
+    return {
+        "zoom": zoom,
+        "grid_degrees": grid,
+        "total_gps_photos": total_gps,
+        "cluster_count": len(clusters),
+        "clusters": clusters,
+    }
+
+
+def get_map_photos(
+    connection: sqlite3.Connection,
+    *,
+    lat_min: float,
+    lat_max: float,
+    lon_min: float,
+    lon_max: float,
+    limit: int = 48,
+    offset: int = 0,
+) -> dict[str, Any]:
+    """Return paginated GPS-tagged active Photos inside a lat/lon bounding box."""
+
+    initialize_catalog(connection)
+    params: list[Any] = [lat_min, lat_max, lon_min, lon_max]
+    total = int(
+        connection.execute(
+            """
+            SELECT COUNT(*) AS count
+            FROM photo p
+            JOIN photo_metadata pm ON pm.photo_id = p.id
+            WHERE p.status = 'active'
+              AND pm.has_gps = 1
+              AND pm.gps_latitude BETWEEN ? AND ?
+              AND pm.gps_longitude BETWEEN ? AND ?
+            """,
+            params,
+        ).fetchone()["count"]
+    )
+    rows = connection.execute(
+        """
+        SELECT
+            p.id,
+            p.status,
+            pm.captured_at,
+            pm.width,
+            pm.height,
+            pm.camera_make,
+            pm.camera_model,
+            pm.lens_model,
+            pm.title,
+            pm.description,
+            pm.rating,
+            pm.keywords_json,
+            COALESCE(pm.has_gps, 0) AS has_gps,
+            pm.gps_latitude,
+            pm.gps_longitude
+        FROM photo p
+        JOIN photo_metadata pm ON pm.photo_id = p.id
+        WHERE p.status = 'active'
+          AND pm.has_gps = 1
+          AND pm.gps_latitude BETWEEN ? AND ?
+          AND pm.gps_longitude BETWEEN ? AND ?
+        ORDER BY CASE WHEN pm.captured_at IS NULL THEN 1 ELSE 0 END ASC, pm.captured_at DESC, p.id DESC
+        LIMIT ? OFFSET ?
+        """,
+        [*params, limit, offset],
+    ).fetchall()
+
+    return {
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+        "photos": _hydrate_photo_cards(connection, rows),
+    }
+
+
 # ---------------------------------------------------------------------------
 # 5. Safe Read-Only Image Preview Resolver
 # ---------------------------------------------------------------------------
@@ -1154,20 +1474,28 @@ def resolve_photo_preview_target(
     if not rows:
         raise CollectionNotFoundError(f"Photo #{photo_id} has no present files on disk.")
 
+    # Pass 1: prefer directly browser-renderable formats (JPEG/PNG/WebP/GIF)
+    raw_fallback: tuple[Path, int | None] | None = None
     for row in rows:
         ext = Path(str(row["filename"])).suffix.lower()
-        media_type = PREVIEWABLE_EXTENSIONS.get(ext)
-        if media_type is None:
-            continue
         root_resolved = Path(str(row["root_path"])).resolve()
         candidate = (root_resolved / str(row["rel_path"])).resolve()
-        if candidate.is_relative_to(root_resolved) and candidate.is_file():
-            fv_id = (
-                int(row["file_version_id"])
-                if row["file_version_id"] is not None
-                else None
-            )
+        if not (candidate.is_relative_to(root_resolved) and candidate.is_file()):
+            continue
+        fv_id = (
+            int(row["file_version_id"])
+            if row["file_version_id"] is not None
+            else None
+        )
+        media_type = PREVIEWABLE_EXTENSIONS.get(ext)
+        if media_type is not None:
             return candidate, media_type, fv_id
+        if ext in RAW_PREVIEW_EXTENSIONS and raw_fallback is None:
+            raw_fallback = (candidate, fv_id)
+
+    # Pass 2: camera RAW with embedded JPEG preview
+    if raw_fallback is not None:
+        return raw_fallback[0], "image/x-raw-embedded", raw_fallback[1]
 
     raise PreviewUnsupportedError(
         f"Photo #{photo_id} has no browser-renderable preview file (e.g. RAW-only or offline)."

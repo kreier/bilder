@@ -572,7 +572,7 @@ BILDER_SMB_PASSWORD=change-me`}
                             flexWrap: "wrap",
                         }}
                     >
-                        <div>
+                        <div style={{ flex: "1 1 320px", minWidth: 0 }}>
                             <strong>
                                 {scanJob.status === "running"
                                     ? scanJob.phase === "finalizing"
@@ -593,8 +593,23 @@ BILDER_SMB_PASSWORD=change-me`}
                                     color: "#3c4043",
                                 }}
                             >
-                                {scanJob.files_processed.toLocaleString()} files
-                                hashed · {formatBytes(scanJob.bytes_hashed)}
+                                {scanJob.files_processed.toLocaleString()}
+                                {scanJob.files_total && scanJob.files_total > 0
+                                    ? ` / ${scanJob.files_total.toLocaleString()}`
+                                    : ""}{" "}
+                                files · {formatBytes(scanJob.bytes_hashed)}
+                                {scanJob.status === "running" &&
+                                scanJob.items_per_second !== null &&
+                                scanJob.items_per_second !== undefined &&
+                                scanJob.items_per_second > 0
+                                    ? ` · ${scanJob.items_per_second.toFixed(1)} files/s`
+                                    : ""}
+                                {scanJob.status === "running" &&
+                                scanJob.eta_seconds !== null &&
+                                scanJob.eta_seconds !== undefined &&
+                                scanJob.eta_seconds > 0
+                                    ? ` · ETA ${formatDuration(scanJob.eta_seconds)}`
+                                    : ""}
                                 {scanJob.phase_detail
                                     ? ` · ${scanJob.phase_detail}`
                                     : scanJob.current_file
@@ -602,6 +617,64 @@ BILDER_SMB_PASSWORD=change-me`}
                                       : ""}
                                 {scanJob.error ? ` · ${scanJob.error}` : ""}
                             </div>
+
+                            {scanJob.status === "running" &&
+                                scanJob.progress_percent !== null &&
+                                scanJob.progress_percent !== undefined && (
+                                    <div
+                                        style={{
+                                            marginTop: "8px",
+                                            display: "flex",
+                                            alignItems: "center",
+                                            gap: "10px",
+                                        }}
+                                    >
+                                        <div
+                                            role="progressbar"
+                                            aria-valuenow={Math.round(
+                                                scanJob.progress_percent,
+                                            )}
+                                            aria-valuemin={0}
+                                            aria-valuemax={100}
+                                            style={{
+                                                flex: 1,
+                                                height: "8px",
+                                                borderRadius: "999px",
+                                                background: "#cbd5e1",
+                                                overflow: "hidden",
+                                            }}
+                                        >
+                                            <div
+                                                style={{
+                                                    width: `${Math.min(100, Math.max(0, scanJob.progress_percent))}%`,
+                                                    height: "100%",
+                                                    background:
+                                                        scanJob.phase ===
+                                                        "finalizing"
+                                                            ? "#0f766e"
+                                                            : "#2563eb",
+                                                    borderRadius: "999px",
+                                                    transition:
+                                                        "width 250ms ease",
+                                                }}
+                                            />
+                                        </div>
+                                        <span
+                                            style={{
+                                                fontSize: "12px",
+                                                fontWeight: 700,
+                                                color: "#1e3a8a",
+                                                fontFamily:
+                                                    "ui-monospace, SFMono-Regular, Menlo, monospace",
+                                                minWidth: "46px",
+                                                textAlign: "right",
+                                            }}
+                                        >
+                                            {scanJob.progress_percent.toFixed(1)}
+                                            %
+                                        </span>
+                                    </div>
+                                )}
                         </div>
 
                         <div style={{ display: "flex", gap: "8px" }}>

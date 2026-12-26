@@ -6,8 +6,10 @@ export type SectionId =
     | "preservation"
     | "search"
     | "timeline"
+    | "map"
     | "collections"
     | "analysis"
+    | "statistics"
     | "scans"
     | "database"
     | "diagnostics"
@@ -24,11 +26,13 @@ const primaryNavigation: NavItem[] = [
     { id: "preservation", label: "Preservation" },
     { id: "search", label: "Search" },
     { id: "timeline", label: "Timeline" },
+    { id: "map", label: "Map" },
     { id: "collections", label: "Collections" },
     { id: "analysis", label: "Analysis" },
 ];
 
 const informationNavigation: NavItem[] = [
+    { id: "statistics", label: "Statistics" },
     { id: "scans", label: "Scans" },
     { id: "database", label: "Database" },
     { id: "diagnostics", label: "Diagnostics" },
@@ -295,6 +299,13 @@ function NavIcon({ id, active }: { id: SectionId; active: boolean }) {
                     <path d="M8 2v4M16 2v4M3 10h18" />
                 </svg>
             );
+        case "map":
+            return (
+                <svg {...common}>
+                    <path d="M12 21s-6-5.3-6-10a6 6 0 1 1 12 0c0 4.7-6 10-6 10z" />
+                    <circle cx="12" cy="11" r="2.2" />
+                </svg>
+            );
         case "collections":
             return (
                 <svg {...common}>
@@ -307,6 +318,15 @@ function NavIcon({ id, active }: { id: SectionId; active: boolean }) {
                 <svg {...common}>
                     <path d="M12 3l2.2 5.8L20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-2.2L12 3z" />
                     <path d="M19 3v4M17 5h4" />
+                </svg>
+            );
+        case "statistics":
+            return (
+                <svg {...common}>
+                    <path d="M4 20h16" />
+                    <rect x="6" y="11" width="3" height="6" rx="0.5" />
+                    <rect x="10.5" y="7" width="3" height="10" rx="0.5" />
+                    <rect x="15" y="4" width="3" height="13" rx="0.5" />
                 </svg>
             );
         case "scans":

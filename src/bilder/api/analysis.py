@@ -12,6 +12,7 @@ from ..analysis import (
     AnalysisError,
     AnalysisNotFoundError,
     AnalysisValidationError,
+    bulk_decide_proposals,
     create_person_proposal,
     decide_proposal,
     find_similar_photos,
@@ -24,6 +25,7 @@ from ..catalog import connect_catalog, initialize_catalog
 from ..collections import CollectionValidationError
 from ..jobs import BackgroundJobManager, JobConflictError
 from ..metadata import MetadataValidationError
+from ..thumbnails import get_thumbnail_cache_stats
 
 
 class RunAnalysisRequest(BaseModel):
@@ -31,6 +33,7 @@ class RunAnalysisRequest(BaseModel):
     burst_window_seconds: int = Field(default=10, ge=1, le=300)
     event_window_hours: int = Field(default=3, ge=1, le=72)
     recompute_signatures: bool = False
+    warm_thumbnails: bool = False
     sync: bool = False
 
 
@@ -38,6 +41,14 @@ class DecideProposalRequest(BaseModel):
     action: str
     decided_by: str = "user"
     chosen_value: str | None = None
+
+
+class BulkDecideProposalsRequest(BaseModel):
+    action: str
+    proposal_ids: list[int] | None = None
+    proposal_type: str | None = None
+    max_phash_distance: int | None = Field(default=None, ge=0, le=32)
+    decided_by: str = "user"
 
 
 class CreatePersonProposalRequest(BaseModel):
@@ -52,9 +63,15 @@ def create_analysis_router(
     *,
     catalog_database_path: Path,
     job_manager: BackgroundJobManager,
+    thumbnail_cache_dir: Path | None = None,
 ) -> APIRouter:
     """Build the Phase 6 Advanced Analysis FastAPI router."""
 
+    resolved_thumb_dir = (
+        thumbnail_cache_dir
+        if thumbnail_cache_dir is not None
+        else catalog_database_path.parent / "thumbnails"
+    )
     router = APIRouter(prefix="/api/analysis", tags=["analysis"])
 
     def _run(fn: Any) -> Any:
@@ -77,7 +94,9 @@ def create_analysis_router(
 
     @router.get("/summary")
     def api_analysis_summary() -> dict[str, Any]:
-        return _run(get_analysis_summary)
+        summary = _run(get_analysis_summary)
+        summary["thumbnail_cache"] = get_thumbnail_cache_stats(resolved_thumb_dir)
+        return summary
 
     @router.get("/job")
     def api_analysis_job_status() -> dict[str, Any]:
@@ -96,6 +115,8 @@ def create_analysis_router(
                     burst_window_seconds=req.burst_window_seconds,
                     event_window_hours=req.event_window_hours,
                     recompute_signatures=req.recompute_signatures,
+                    warm_thumbnails=req.warm_thumbnails,
+                    thumbnail_cache_dir=resolved_thumb_dir,
                 )
             )
             return {"status": "completed", "result": result}
@@ -105,6 +126,8 @@ def create_analysis_router(
                 burst_window_seconds=req.burst_window_seconds,
                 event_window_hours=req.event_window_hours,
                 recompute_signatures=req.recompute_signatures,
+                warm_thumbnails=req.warm_thumbnails,
+                thumbnail_cache_dir=resolved_thumb_dir,
             )
         except JobConflictError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -142,6 +165,21 @@ def create_analysis_router(
                 confidence=payload.confidence,
                 reason=payload.reason,
                 evidence=payload.evidence,
+            )
+        )
+
+    @router.post("/proposals/bulk-decide")
+    def api_bulk_decide_proposals(
+        payload: BulkDecideProposalsRequest,
+    ) -> dict[str, Any]:
+        return _run(
+            lambda conn: bulk_decide_proposals(
+                conn,
+                action=payload.action,
+                proposal_ids=payload.proposal_ids,
+                proposal_type=payload.proposal_type,
+                max_phash_distance=payload.max_phash_distance,
+                decided_by=payload.decided_by,
             )
         )
 

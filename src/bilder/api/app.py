@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
@@ -21,8 +21,17 @@ from starlette.background import BackgroundTask
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from .. import __version__
+from ..backup_compare import (
+    BackupCompareError,
+    compare_catalog_databases,
+    validate_sqlite_header,
+)
 from ..catalog import catalog_counts, connect_catalog, initialize_catalog
-from ..collections import export_curation_snapshot
+from ..collections import (
+    CollectionValidationError,
+    export_curation_snapshot,
+    import_curation_snapshot,
+)
 from ..database import connect, initialize_database
 from ..inspector import is_phase2_database
 from ..jobs import BackgroundJobManager, JobConflictError
@@ -44,6 +53,7 @@ from ..sources import (
     SourceStatus,
     load_source_from_env,
 )
+from ..statistics import get_archive_statistics
 from ..thumbnails import clear_thumbnail_cache, get_thumbnail_cache_stats
 from ..updater import (
     UpdateAlreadyPendingError,
@@ -409,7 +419,7 @@ def create_app(
     def _lookup_scanned_paths(
         target_paths: dict[str, str],
     ) -> dict[str, dict[str, Any]]:
-        """Map relative paths to their latest completed Phase 2 ScanRun in SQLite."""
+        """Map relative paths to their latest completed ScanRun (direct or covering parent root)."""
 
         if not target_paths:
             return {}
@@ -421,6 +431,7 @@ def create_app(
                 """
                 SELECT
                     sr.id AS scan_session_id,
+                    r.id AS scan_root_id,
                     r.path AS scan_root,
                     sr.status,
                     sr.completed_at,
@@ -438,25 +449,90 @@ def create_app(
                 ORDER BY sr.id DESC
                 """
             ).fetchall()
+
+            latest_by_root: dict[str, dict[str, Any]] = {}
+            for row in rows:
+                scan_root = str(row["scan_root"])
+                if scan_root not in latest_by_root:
+                    latest_by_root[scan_root] = {
+                        "scan_root_id": int(row["scan_root_id"]),
+                        "scan_session_id": int(row["scan_session_id"]),
+                        "status": str(row["status"]),
+                        "completed_at": row["completed_at"] or row["started_at"],
+                        "present_files": int(row["present_files"]),
+                    }
+
+            matched: dict[str, dict[str, Any]] = {}
+            parent_queries_needed: dict[int, list[tuple[str, str, dict[str, Any]]]] = {}
+
+            # Sort candidate parent roots by scan_session_id DESC so newest covering scan wins
+            root_entries = sorted(
+                ((Path(root_str), info) for root_str, info in latest_by_root.items()),
+                key=lambda item: -int(item[1]["scan_session_id"]),
+            )
+
+            for rel_path, resolved_str in target_paths.items():
+                direct = latest_by_root.get(resolved_str)
+                target_p = Path(resolved_str)
+
+                # Also check if a newer covering parent ScanRoot exists
+                covering: tuple[Path, dict[str, Any]] | None = None
+                for root_p, info in root_entries:
+                    if str(root_p) == resolved_str:
+                        continue
+                    try:
+                        target_p.relative_to(root_p)
+                        covering = (root_p, info)
+                        break
+                    except ValueError:
+                        continue
+
+                if direct is not None and (
+                    covering is None
+                    or int(direct["scan_session_id"])
+                    >= int(covering[1]["scan_session_id"])
+                ):
+                    matched[rel_path] = {
+                        "scan_session_id": direct["scan_session_id"],
+                        "status": direct["status"],
+                        "completed_at": direct["completed_at"],
+                        "present_files": direct["present_files"],
+                    }
+                elif covering is not None:
+                    root_p, info = covering
+                    sub_rel = target_p.relative_to(root_p).as_posix()
+                    parent_queries_needed.setdefault(
+                        int(info["scan_root_id"]), []
+                    ).append((rel_path, sub_rel, info))
+
+            # Single query per covering parent ScanRoot to count present files inside all requested subfolders
+            for parent_root_id, targets in parent_queries_needed.items():
+                file_rels = [
+                    str(r["rel_path"])
+                    for r in connection.execute(
+                        "SELECT rel_path FROM file WHERE scan_root_id = ? AND state = 'present'",
+                        (parent_root_id,),
+                    ).fetchall()
+                ]
+                # Precompute directory prefix counts in O(files * depth)
+                dir_counts: dict[str, int] = {}
+                for frel in file_rels:
+                    parts = frel.split("/")
+                    for depth in range(1, len(parts)):
+                        prefix = "/".join(parts[:depth])
+                        dir_counts[prefix] = dir_counts.get(prefix, 0) + 1
+
+                for rel_path, sub_rel, info in targets:
+                    matched[rel_path] = {
+                        "scan_session_id": info["scan_session_id"],
+                        "status": info["status"],
+                        "completed_at": info["completed_at"],
+                        "present_files": dir_counts.get(sub_rel, 0),
+                    }
+
+            return matched
         finally:
             connection.close()
-
-        latest_by_root: dict[str, dict[str, Any]] = {}
-        for row in rows:
-            scan_root = str(row["scan_root"])
-            if scan_root not in latest_by_root:
-                latest_by_root[scan_root] = {
-                    "scan_session_id": int(row["scan_session_id"]),
-                    "status": str(row["status"]),
-                    "completed_at": row["completed_at"] or row["started_at"],
-                    "present_files": int(row["present_files"]),
-                }
-
-        matched: dict[str, dict[str, Any]] = {}
-        for rel_path, resolved_str in target_paths.items():
-            if resolved_str in latest_by_root:
-                matched[rel_path] = latest_by_root[resolved_str]
-        return matched
 
     @application.get("/api/source/folders")
     def source_folders(
@@ -650,8 +726,23 @@ def create_app(
         create_analysis_router(
             catalog_database_path=resolved_catalog_db,
             job_manager=jobs,
+            thumbnail_cache_dir=resolved_thumbnail_dir,
         )
     )
+
+    @application.get("/api/statistics")
+    def archive_statistics() -> dict[str, Any]:
+        """Return comprehensive read-only archive, camera, format, metadata, and cache statistics."""
+
+        conn = connect_catalog(resolved_catalog_db)
+        try:
+            return get_archive_statistics(
+                conn,
+                catalog_database_path=resolved_catalog_db,
+                thumbnail_cache_dir=resolved_thumbnail_dir,
+            )
+        finally:
+            conn.close()
 
     @application.get("/api/system")
     def system_info() -> dict[str, Any]:
@@ -725,6 +816,72 @@ def create_app(
                 "Content-Disposition": f'attachment; filename="bilder-curation-{stamp}.json"'
             },
         )
+
+    @application.post("/api/system/import/curation")
+    def import_curation(payload: dict[str, Any]) -> dict[str, Any]:
+        """Restore virtual collections, tags, people, overrides, and proposal decisions from JSON."""
+
+        conn = connect_catalog(resolved_catalog_db)
+        try:
+            return import_curation_snapshot(conn, payload)
+        except CollectionValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        finally:
+            conn.close()
+
+    @application.post("/api/system/compare-backup")
+    async def compare_backup(request: Request) -> dict[str, Any]:
+        """Compare an uploaded older SQLite catalog.db snapshot against the live catalogue (read-only)."""
+
+        max_upload_bytes = 256 * 1024 * 1024  # 256 MB safety cap
+        content_length = request.headers.get("content-length")
+        if content_length and content_length.isdigit() and int(content_length) > max_upload_bytes:
+            raise HTTPException(
+                status_code=413,
+                detail="Uploaded backup exceeds the 256 MB comparison limit.",
+            )
+
+        raw_bytes = await request.body()
+        if not raw_bytes:
+            raise HTTPException(
+                status_code=400,
+                detail="No SQLite database bytes were uploaded.",
+            )
+        if len(raw_bytes) > max_upload_bytes:
+            raise HTTPException(
+                status_code=413,
+                detail="Uploaded backup exceeds the 256 MB comparison limit.",
+            )
+
+        try:
+            validate_sqlite_header(raw_bytes)
+        except BackupCompareError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        raw_filename = (request.headers.get("x-filename") or "backup.db").strip()
+        safe_label = Path(raw_filename).name or "backup.db"
+
+        tmp_fd, tmp_name = tempfile.mkstemp(prefix="bilder-compare-", suffix=".db")
+        tmp_path = Path(tmp_name)
+        try:
+            with os.fdopen(tmp_fd, "wb") as handle:
+                handle.write(raw_bytes)
+
+            current_conn = connect_catalog(resolved_catalog_db)
+            try:
+                initialize_catalog(current_conn)
+                return compare_catalog_databases(
+                    current_conn,
+                    tmp_path,
+                    current_db_path=resolved_catalog_db,
+                    backup_label=safe_label,
+                )
+            finally:
+                current_conn.close()
+        except BackupCompareError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        finally:
+            tmp_path.unlink(missing_ok=True)
 
     @application.post("/api/system/thumbnails/clear")
     def clear_thumbnails() -> dict[str, Any]:
