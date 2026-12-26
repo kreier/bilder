@@ -28,6 +28,7 @@ from ..metadata import (
     set_manual_metadata,
 )
 from .inspector import create_inspector_router
+from .preservation import create_preservation_router
 from ..sources import (
     FilesystemSourceConnector,
     InvalidSourcePathError,
@@ -146,6 +147,7 @@ def create_app(
     catalog_database_path: str | Path | None = None,
     synthetic_database_path: str | Path | None = None,
     update_manager: UpdateManager | None = None,
+    quarantine_dir: str | Path | None = None,
 ) -> FastAPI:
     """Create and configure the Bilder FastAPI application."""
 
@@ -169,6 +171,12 @@ def create_app(
         Path(synthetic_database_path)
         if synthetic_database_path is not None
         else None
+    )
+    env_quarantine = os.environ.get("BILDER_QUARANTINE_DIR", "").strip()
+    resolved_quarantine_dir: Path | None = (
+        Path(quarantine_dir)
+        if quarantine_dir is not None
+        else (Path(env_quarantine) if env_quarantine else None)
     )
 
     effective_base_path = normalize_base_path(
@@ -603,6 +611,18 @@ def create_app(
             database_path=db_path,
             catalog_database_path=resolved_catalog_db,
             synthetic_database_path=resolved_synthetic_db,
+        )
+    )
+    source_root_str = (
+        str(connector.root_path.resolve())
+        if isinstance(connector, FilesystemSourceConnector)
+        else None
+    )
+    application.include_router(
+        create_preservation_router(
+            catalog_database_path=resolved_catalog_db,
+            quarantine_dir=resolved_quarantine_dir,
+            source_root_path=source_root_str,
         )
     )
 

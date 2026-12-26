@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 export type SectionId =
     | "overview"
     | "browse"
+    | "preservation"
     | "search"
     | "timeline"
     | "collections"
@@ -19,6 +20,7 @@ interface NavItem {
 const primaryNavigation: NavItem[] = [
     { id: "overview", label: "Overview" },
     { id: "browse", label: "Browse" },
+    { id: "preservation", label: "Preservation" },
     { id: "search", label: "Search" },
     { id: "timeline", label: "Timeline" },
     { id: "collections", label: "Collections" },
@@ -268,6 +270,13 @@ function NavIcon({ id, active }: { id: SectionId; active: boolean }) {
             return (
                 <svg {...common}>
                     <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z" />
+                </svg>
+            );
+        case "preservation":
+            return (
+                <svg {...common}>
+                    <path d="M12 3l7 4v5c0 5-3.5 8-7 9-3.5-1-7-4-7-9V7l7-4z" />
+                    <path d="M9.5 12.2l1.8 1.8 3.6-3.8" />
                 </svg>
             );
         case "search":

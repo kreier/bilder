@@ -4,6 +4,25 @@ All notable changes to Bilder are documented here.
 
 Bilder is in active early development. The changelog records development milestones, architectural freezes, and releases.
 
+## v0.5.0 — Phase 4 Preservation, Approval-Gated Quarantine & Restore (2026-12-26)
+
+### Architecture & Schema (ADR 0003)
+- Adopted [ADR 0003: Phase 4 Preservation Classification, Approval-Gated Operations & Quarantine](docs/decisions/0003-phase-4-preservation.md).
+- Extended [`src/bilder/catalog.py`](src/bilder/catalog.py) backwards-compatibly with `scan_root_role`, `preservation_operation`, `quarantine_item`, and `deleted_content_fingerprint`.
+
+### Preservation Engine & Safety Workflow
+- Implemented [`src/bilder/preservation.py`](src/bilder/preservation.py) and `/api/preservation/*` routes in [`src/bilder/api/preservation.py`](src/bilder/api/preservation.py):
+  - Deterministic six-state Photo classification (`preserved`, `new`, `missing`, `quarantined`, `restorable`, `deleted`) distinguishing canonical NAS roots from external sources.
+  - Recommendation analyzer (`POST /api/preservation/analyze`) proposing `preserve_to_nas` for external-only photos, `quarantine_file` for redundant exact-SHA-256 duplicates, and `restore_file` for restorable missing files — never automatically deleting photographs.
+  - Strict explicit approval gate (`recommended → approved → dry-run → confirmed execute → SHA-256 verified`) with `dry_run=True` default and post-write SHA-256 verification before any source file is moved.
+  - Reversible quarantine inventory (`GET /api/preservation/quarantine`, `POST /api/preservation/quarantine/{id}/request-restore`) and previously-deleted fingerprint detection (`deleted_content_fingerprint`).
+
+### Web UI & Verification
+- Added the **Preservation** page ([`frontend/src/pages/Preservation.tsx`](frontend/src/pages/Preservation.tsx)) and sidebar link (`#/preservation`) featuring the 6-state dashboard cards, Operations approval/dry-run/execute queue, Photos by State view, ScanRoot role toggle (`Canonical NAS` vs. `External Source`), and Quarantine inventory.
+- Added end-to-end tests in [`tests/test_preservation.py`](tests/test_preservation.py).
+
+---
+
 ## v0.4.0 — Phase 3 Metadata Observations, Provenance & Reconciliation (2026-12-26)
 
 ### Architecture & Schema (ADR 0002)

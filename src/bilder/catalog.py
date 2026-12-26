@@ -37,6 +37,13 @@ PHASE3_TABLES = (
     "photo_metadata",
 )
 
+PHASE4_TABLES = (
+    "scan_root_role",
+    "preservation_operation",
+    "quarantine_item",
+    "deleted_content_fingerprint",
+)
+
 VALID_PHOTO_STATUSES = frozenset({"active", "missing", "quarantined"})
 VALID_FILE_STATES = frozenset({"present", "missing", "excluded"})
 VALID_SCAN_RUN_STATUSES = frozenset(
@@ -46,6 +53,14 @@ VALID_FINDING_STATES = frozenset({"current", "missing", "classified"})
 VALID_METADATA_SOURCES = frozenset(
     {"manual", "xmp", "exif", "external", "filesystem", "inferred"}
 )
+VALID_SCAN_ROOT_ROLES = frozenset({"canonical", "external"})
+VALID_PRESERVATION_OP_TYPES = frozenset(
+    {"preserve_to_nas", "quarantine_file", "restore_file", "mark_deleted"}
+)
+VALID_PRESERVATION_OP_STATUSES = frozenset(
+    {"recommended", "approved", "rejected", "executed", "verified", "failed", "cancelled"}
+)
+VALID_QUARANTINE_STATES = frozenset({"quarantined", "restored", "purged"})
 
 
 PHASE2_SCHEMA = """
@@ -224,7 +239,85 @@ CREATE TABLE IF NOT EXISTS photo_metadata (
     CHECK (has_conflicts IN (0, 1))
 );
 
--- Indexes for efficient Inspector, Scanner, and Metadata navigation
+-- 11. ScanRootRole (canonical NAS archive vs. external source — ADR 0003)
+CREATE TABLE IF NOT EXISTS scan_root_role (
+    scan_root_id        INTEGER PRIMARY KEY,
+    role                TEXT NOT NULL DEFAULT 'canonical',
+    quarantine_path     TEXT,
+    updated_at          TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    FOREIGN KEY (scan_root_id) REFERENCES scan_root(id) ON DELETE RESTRICT,
+    CHECK (role IN ('canonical', 'external'))
+);
+
+-- 12. PreservationOperation (approval-gated storage operation ledger — ADR 0003)
+CREATE TABLE IF NOT EXISTS preservation_operation (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    operation_type      TEXT NOT NULL,
+    status              TEXT NOT NULL DEFAULT 'recommended',
+    photo_id            INTEGER NOT NULL,
+    file_id             INTEGER,
+    source_path         TEXT,
+    target_path         TEXT,
+    sha256_before       TEXT,
+    sha256_after        TEXT,
+    reason              TEXT NOT NULL,
+    dry_run             INTEGER NOT NULL DEFAULT 1,
+    approved_by         TEXT,
+    approved_at         TEXT,
+    executed_at         TEXT,
+    verified_at         TEXT,
+    details_json        TEXT,
+    created_at          TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at          TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    FOREIGN KEY (photo_id) REFERENCES photo(id) ON DELETE RESTRICT,
+    FOREIGN KEY (file_id) REFERENCES file(id) ON DELETE RESTRICT,
+    CHECK (operation_type IN ('preserve_to_nas', 'quarantine_file', 'restore_file', 'mark_deleted')),
+    CHECK (status IN ('recommended', 'approved', 'rejected', 'executed', 'verified', 'failed', 'cancelled')),
+    CHECK (dry_run IN (0, 1))
+);
+
+-- 13. QuarantineItem (reversible quarantine inventory — ADR 0003)
+CREATE TABLE IF NOT EXISTS quarantine_item (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    photo_id            INTEGER NOT NULL,
+    file_id             INTEGER NOT NULL,
+    operation_id        INTEGER NOT NULL,
+    original_root_id    INTEGER NOT NULL,
+    original_rel_path   TEXT NOT NULL,
+    quarantine_path     TEXT NOT NULL,
+    sha256              TEXT NOT NULL,
+    size_bytes          INTEGER NOT NULL,
+    state               TEXT NOT NULL DEFAULT 'quarantined',
+    quarantined_at      TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    restored_at         TEXT,
+    purged_at           TEXT,
+    notes               TEXT,
+
+    FOREIGN KEY (photo_id) REFERENCES photo(id) ON DELETE RESTRICT,
+    FOREIGN KEY (file_id) REFERENCES file(id) ON DELETE RESTRICT,
+    FOREIGN KEY (operation_id) REFERENCES preservation_operation(id) ON DELETE RESTRICT,
+    FOREIGN KEY (original_root_id) REFERENCES scan_root(id) ON DELETE RESTRICT,
+    CHECK (size_bytes >= 0),
+    CHECK (state IN ('quarantined', 'restored', 'purged'))
+);
+
+-- 14. DeletedContentFingerprint (previously-deleted detection memory — ADR 0003)
+CREATE TABLE IF NOT EXISTS deleted_content_fingerprint (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    photo_id            INTEGER NOT NULL,
+    sha256              TEXT NOT NULL,
+    operation_id        INTEGER,
+    reason              TEXT,
+    deleted_at          TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    FOREIGN KEY (photo_id) REFERENCES photo(id) ON DELETE RESTRICT,
+    FOREIGN KEY (operation_id) REFERENCES preservation_operation(id) ON DELETE RESTRICT,
+    UNIQUE(photo_id, sha256)
+);
+
+-- Indexes for efficient Inspector, Scanner, Metadata, and Preservation navigation
 CREATE INDEX IF NOT EXISTS idx_file_photo ON file(photo_id);
 CREATE INDEX IF NOT EXISTS idx_file_root ON file(scan_root_id);
 CREATE INDEX IF NOT EXISTS idx_file_version_file ON file_version(file_id);
@@ -242,6 +335,11 @@ CREATE INDEX IF NOT EXISTS idx_metadata_obs_field ON metadata_observation(field_
 CREATE INDEX IF NOT EXISTS idx_metadata_obs_source ON metadata_observation(source_type);
 CREATE INDEX IF NOT EXISTS idx_photo_metadata_captured ON photo_metadata(captured_at);
 CREATE INDEX IF NOT EXISTS idx_photo_metadata_camera ON photo_metadata(camera_make, camera_model);
+CREATE INDEX IF NOT EXISTS idx_pres_op_status ON preservation_operation(status);
+CREATE INDEX IF NOT EXISTS idx_pres_op_photo ON preservation_operation(photo_id);
+CREATE INDEX IF NOT EXISTS idx_quarantine_state ON quarantine_item(state);
+CREATE INDEX IF NOT EXISTS idx_quarantine_photo ON quarantine_item(photo_id);
+CREATE INDEX IF NOT EXISTS idx_deleted_fp_sha256 ON deleted_content_fingerprint(sha256);
 """
 
 
@@ -319,6 +417,23 @@ def has_phase3_schema(connection: sqlite3.Connection) -> bool:
     ).fetchall()
     existing = {row["name"] for row in rows}
     return all(table in existing for table in (*PHASE2_TABLES, *PHASE3_TABLES))
+
+
+def has_phase4_schema(connection: sqlite3.Connection) -> bool:
+    """Return True if all Phase 2, 3, and 4 preservation tables exist."""
+
+    rows = connection.execute(
+        """
+        SELECT name
+        FROM sqlite_master
+        WHERE type = 'table'
+        """
+    ).fetchall()
+    existing = {row["name"] for row in rows}
+    return all(
+        table in existing
+        for table in (*PHASE2_TABLES, *PHASE3_TABLES, *PHASE4_TABLES)
+    )
 
 
 def create_scan_root(

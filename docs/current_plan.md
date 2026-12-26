@@ -197,6 +197,8 @@ At this point Bilder should have a reliable, searchable description of the colle
 
 # Phase 4 — Preservation
 
+**Completed (`v0.5.0`)**
+
 Once the catalogue knows what exists and what is missing, implement storage-management workflows:
 
 ```text

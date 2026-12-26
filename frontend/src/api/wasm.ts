@@ -153,7 +153,7 @@ export async function getWasmSourceStatus(): Promise<SourceStatus> {
 export async function getWasmSystemInfo(): Promise<SystemInfo> {
   return {
     application: "bilder",
-    version: "0.4.0",
+    version: "0.5.0",
     database: "bilder.db (In-Browser SQLite WASM)",
     base_path: import.meta.env.BASE_URL || "/bilder/",
     static_ui_enabled: true,
@@ -169,7 +169,7 @@ export async function getWasmHealth(): Promise<HealthInfo> {
   return {
     status: "ok",
     application: "bilder",
-    version: "0.4.0",
+    version: "0.5.0",
     mode: "in-browser-sqlite",
   };
 }

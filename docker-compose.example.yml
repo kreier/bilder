@@ -10,6 +10,8 @@ services:
       BILDER_BASE_PATH: /bilder
       # Optional: enable UI-triggered container updates via host scripts/update-docker.sh --check-trigger
       BILDER_ENABLE_UPDATE_TRIGGER: ${BILDER_ENABLE_UPDATE_TRIGGER:-false}
+      # Optional: writable quarantine target directory for approved Stage 4 quarantine operations
+      BILDER_QUARANTINE_DIR: ${BILDER_QUARANTINE_DIR:-}
       BILDER_SOURCE_NAME: ${BILDER_SOURCE_NAME:-NAS Photo Archive}
       BILDER_SOURCE_TYPE: ${BILDER_SOURCE_TYPE:-filesystem}
       BILDER_SOURCE_PATH: ${BILDER_SOURCE_PATH:-/data/photos}

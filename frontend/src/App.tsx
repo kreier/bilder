@@ -7,12 +7,14 @@ import Database from "./pages/Database";
 import Diagnostics from "./pages/Diagnostics";
 import Overview from "./pages/Overview";
 import PlaceholderPage from "./pages/PlaceholderPage";
+import Preservation from "./pages/Preservation";
 import Scans from "./pages/Scans";
 import System from "./pages/System";
 
 const VALID_SECTIONS = new Set<SectionId>([
     "overview",
     "browse",
+    "preservation",
     "search",
     "timeline",
     "collections",
@@ -35,7 +37,7 @@ function App() {
     const [activeSection, setActiveSection] = useState<SectionId>(() =>
         readSectionFromHash(),
     );
-    const [version, setVersion] = useState("0.4.0");
+    const [version, setVersion] = useState("0.5.0");
 
     useEffect(() => {
         const handleHashChange = () => {
@@ -78,6 +80,8 @@ function App() {
                 return <Overview />;
             case "browse":
                 return <Browse onNavigate={navigate} />;
+            case "preservation":
+                return <Preservation />;
             case "search":
                 return (
                     <PlaceholderPage
