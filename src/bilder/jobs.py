@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from .database import connect
-from .scanner import ScanCancelledError, scan
+from .scanner_v2 import Phase2ScanCancelledError, scan_catalog
 from .sources import (
     EstimateCancelledError,
     FilesystemSourceConnector,
@@ -45,8 +45,14 @@ class BackgroundJobManager:
         *,
         database_path: Path,
         source_connector: SourceConnector,
+        catalog_database_path: Path | None = None,
     ) -> None:
         self.database_path = database_path
+        self.catalog_database_path = (
+            catalog_database_path
+            if catalog_database_path is not None
+            else database_path.parent / "catalog.db"
+        )
         self.source_connector = source_connector
 
         self._lock = threading.Lock()
@@ -332,21 +338,20 @@ class BackgroundJobManager:
 
         def worker() -> None:
             try:
-                session_id = scan(
-                    database_path=self.database_path,
+                summary = scan_catalog(
+                    database_path=self.catalog_database_path,
                     source_path=target_dir,
-                    source_name=effective_name,
+                    label=effective_name,
                     include_hidden=include_hidden,
-                    quiet=True,
                     progress_callback=on_progress,
                     cancel_event=cancel_event,
                 )
                 with self._lock:
-                    self._scan_state["status"] = "completed"
-                    self._scan_state["scan_session_id"] = session_id
+                    self._scan_state["status"] = summary.status
+                    self._scan_state["scan_session_id"] = summary.scan_run_id
                     self._scan_state["current_file"] = None
                     self._scan_state["completed_at"] = _utc_now()
-            except ScanCancelledError as exc:
+            except Phase2ScanCancelledError as exc:
                 with self._lock:
                     self._scan_state["status"] = "cancelled"
                     self._scan_state["current_file"] = None

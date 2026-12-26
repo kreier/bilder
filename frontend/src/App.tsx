@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { getHealth } from "./api/client";
 import AppLayout, { type SectionId } from "./layouts/AppLayout";
 import Browse from "./pages/Browse";
+import Database from "./pages/Database";
 import Diagnostics from "./pages/Diagnostics";
 import Overview from "./pages/Overview";
 import PlaceholderPage from "./pages/PlaceholderPage";
@@ -22,9 +23,10 @@ const VALID_SECTIONS = new Set<SectionId>([
 ]);
 
 function readSectionFromHash(): SectionId {
-    const raw = window.location.hash.replace(/^#\/?/, "").trim().toLowerCase();
-    if (VALID_SECTIONS.has(raw as SectionId)) {
-        return raw as SectionId;
+    const raw = window.location.hash.replace(/^#\/?/, "").trim();
+    const topSegment = raw.split(/[/?]/)[0]?.toLowerCase() ?? "";
+    if (VALID_SECTIONS.has(topSegment as SectionId)) {
+        return topSegment as SectionId;
     }
     return "overview";
 }
@@ -33,7 +35,7 @@ function App() {
     const [activeSection, setActiveSection] = useState<SectionId>(() =>
         readSectionFromHash(),
     );
-    const [version, setVersion] = useState("0.2.3");
+    const [version, setVersion] = useState("0.3.0");
 
     useEffect(() => {
         const handleHashChange = () => {
@@ -121,19 +123,7 @@ function App() {
             case "scans":
                 return <Scans />;
             case "database":
-                return (
-                    <PlaceholderPage
-                        title="Database"
-                        subtitle="Read-only Data Inspector for the Phase 2 SQLite catalogue."
-                        stage="Next — Stage 2B"
-                        plannedItems={[
-                            "Inspect logical Photos, physical Files, FileVersions, and PhotoDerivations",
-                            "Browse unclassified Findings, ScanRoots, ScanRuns, and append-only ScanEvents",
-                            "Click cross-entity links to trace provenance without writing SQL",
-                        ]}
-                        onNavigate={navigate}
-                    />
-                );
+                return <Database />;
             case "diagnostics":
                 return <Diagnostics />;
             case "system":

@@ -54,6 +54,7 @@ function Overview() {
     }
 
     const { counts, latest_scan } = data;
+    const isPhase2 = data.schema === "phase2";
 
     return (
         <section>
@@ -91,30 +92,53 @@ function Overview() {
                     marginBottom: "32px",
                 }}
             >
-                <StatisticCard
-                    label="Sources"
-                    value={counts.sources}
-                />
-
-                <StatisticCard
-                    label="File versions"
-                    value={counts.file_versions}
-                />
-
-                <StatisticCard
-                    label="Source copies"
-                    value={counts.source_copies}
-                />
-
-                <StatisticCard
-                    label="Observations"
-                    value={counts.file_observations}
-                />
-
-                <StatisticCard
-                    label="Scans"
-                    value={counts.scan_sessions}
-                />
+                {isPhase2 ? (
+                    <>
+                        <StatisticCard
+                            label="Logical photos"
+                            value={counts.photos ?? 0}
+                        />
+                        <StatisticCard
+                            label="Physical files"
+                            value={counts.files ?? 0}
+                        />
+                        <StatisticCard
+                            label="File versions"
+                            value={counts.file_versions}
+                        />
+                        <StatisticCard
+                            label="Findings"
+                            value={counts.findings ?? 0}
+                        />
+                        <StatisticCard
+                            label="Scan runs"
+                            value={counts.scan_runs ?? counts.scan_sessions}
+                        />
+                    </>
+                ) : (
+                    <>
+                        <StatisticCard
+                            label="Sources"
+                            value={counts.sources}
+                        />
+                        <StatisticCard
+                            label="File versions"
+                            value={counts.file_versions}
+                        />
+                        <StatisticCard
+                            label="Source copies"
+                            value={counts.source_copies}
+                        />
+                        <StatisticCard
+                            label="Observations"
+                            value={counts.file_observations}
+                        />
+                        <StatisticCard
+                            label="Scans"
+                            value={counts.scan_sessions}
+                        />
+                    </>
+                )}
             </div>
 
             <section

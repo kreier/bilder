@@ -6,6 +6,7 @@ services:
     user: "${PUID:-1000}:${PGID:-1000}"
     environment:
       BILDER_DATABASE: /data/db/bilder.db
+      BILDER_CATALOG_DATABASE: /data/db/catalog.db
       BILDER_BASE_PATH: /bilder
       BILDER_SOURCE_NAME: ${BILDER_SOURCE_NAME:-NAS Photo Archive}
       BILDER_SOURCE_TYPE: ${BILDER_SOURCE_TYPE:-filesystem}

@@ -55,9 +55,9 @@ function Scans() {
                         fontSize: "14px",
                     }}
                 >
-                    No scan sessions have been recorded yet. Connect your source
-                    under <strong>Browse</strong> to inspect folders, then run a
-                    targeted CLI scan.
+                    No scan runs have been recorded yet. Open{" "}
+                    <strong>Browse</strong> to connect your source and scan your
+                    first folder.
                 </div>
             )}
 
@@ -88,7 +88,7 @@ function Scans() {
                                     letterSpacing: "0.04em",
                                 }}
                             >
-                                <th style={{ padding: "12px 16px" }}>ID</th>
+                                <th style={{ padding: "12px 16px" }}>Run</th>
                                 <th style={{ padding: "12px 16px" }}>Source</th>
                                 <th style={{ padding: "12px 16px" }}>Status</th>
                                 <th style={{ padding: "12px 16px" }}>Root</th>
@@ -109,7 +109,16 @@ function Scans() {
                                     }}
                                 >
                                     <td style={{ padding: "12px 16px" }}>
-                                        #{scan.id}
+                                        <a
+                                            href={`#/database/scan-runs/${scan.id}`}
+                                            style={{
+                                                color: "#1d4ed8",
+                                                fontWeight: 600,
+                                                textDecoration: "none",
+                                            }}
+                                        >
+                                            #{scan.id}
+                                        </a>
                                     </td>
                                     <td style={{ padding: "12px 16px" }}>
                                         {scan.source_name}

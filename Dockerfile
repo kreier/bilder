@@ -20,6 +20,7 @@ FROM python:3.12-slim AS runtime
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     BILDER_DATABASE=/data/db/bilder.db \
+    BILDER_CATALOG_DATABASE=/data/db/catalog.db \
     BILDER_BASE_PATH=/bilder \
     BILDER_STATIC_DIR=/app/frontend/dist
 

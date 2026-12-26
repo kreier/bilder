@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -16,8 +17,11 @@ from pydantic import BaseModel
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from .. import __version__
-from ..database import connect, count_rows, initialize_database
+from ..catalog import catalog_counts, connect_catalog, initialize_catalog
+from ..database import connect, initialize_database
+from ..inspector import is_phase2_database
 from ..jobs import BackgroundJobManager, JobConflictError
+from .inspector import create_inspector_router
 from ..sources import (
     FilesystemSourceConnector,
     InvalidSourcePathError,
@@ -118,6 +122,8 @@ def create_app(
     base_path: str | None = None,
     static_dir: str | Path | None = None,
     source_connector: SourceConnector | None = None,
+    catalog_database_path: str | Path | None = None,
+    synthetic_database_path: str | Path | None = None,
 ) -> FastAPI:
     """Create and configure the Bilder FastAPI application."""
 
@@ -125,6 +131,22 @@ def create_app(
         database_path
         if database_path is not None
         else os.environ.get("BILDER_DATABASE", "bilder.db")
+    )
+
+    env_catalog_db = os.environ.get("BILDER_CATALOG_DATABASE", "").strip()
+    if catalog_database_path is not None:
+        resolved_catalog_db = Path(catalog_database_path)
+    elif env_catalog_db:
+        resolved_catalog_db = Path(env_catalog_db)
+    elif is_phase2_database(db_path):
+        resolved_catalog_db = db_path
+    else:
+        resolved_catalog_db = db_path.parent / "catalog.db"
+
+    resolved_synthetic_db: Path | None = (
+        Path(synthetic_database_path)
+        if synthetic_database_path is not None
+        else None
     )
 
     effective_base_path = normalize_base_path(
@@ -150,16 +172,24 @@ def create_app(
     last_source_status: dict[str, SourceStatus | None] = {"value": None}
     jobs = BackgroundJobManager(
         database_path=db_path,
+        catalog_database_path=resolved_catalog_db,
         source_connector=connector,
     )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
-        connection = connect(db_path)
+        catalog_conn = connect_catalog(resolved_catalog_db)
         try:
-            initialize_database(connection)
+            initialize_catalog(catalog_conn)
         finally:
-            connection.close()
+            catalog_conn.close()
+
+        if resolved_catalog_db.resolve() != db_path.resolve() and not is_phase2_database(db_path):
+            connection = connect(db_path)
+            try:
+                initialize_database(connection)
+            finally:
+                connection.close()
         yield
 
     application = FastAPI(
@@ -206,50 +236,66 @@ def create_app(
 
     @application.get("/api/overview")
     def overview() -> dict[str, Any]:
-        """Return the current catalogue overview."""
+        """Return the current Phase 2 catalogue overview."""
 
-        connection = connect(db_path)
+        connection = connect_catalog(resolved_catalog_db)
 
         try:
-            initialize_database(connection)
+            initialize_catalog(connection)
+            p2 = catalog_counts(connection)
 
             counts = {
-                "sources": count_rows(connection, "source"),
-                "scan_sessions": count_rows(connection, "scan_session"),
-                "file_versions": count_rows(connection, "file_version"),
-                "source_copies": count_rows(connection, "source_copy"),
-                "file_observations": count_rows(
-                    connection,
-                    "file_observation",
-                ),
+                "photos": p2["photos"]["total"],
+                "photos_active": p2["photos"]["active"],
+                "photos_missing": p2["photos"]["missing"],
+                "files": p2["files"]["total"],
+                "files_present": p2["files"]["present"],
+                "files_missing": p2["files"]["missing"],
+                "file_versions": p2["file_versions"],
+                "findings": p2["findings"]["total"],
+                "scan_roots": p2["scan_roots"],
+                "scan_runs": p2["scan_runs"]["total"],
+                "scan_events": p2["scan_events"],
+                # Compatibility aliases for existing clients
+                "sources": p2["scan_roots"],
+                "scan_sessions": p2["scan_runs"]["total"],
+                "source_copies": p2["files"]["total"],
+                "file_observations": p2["scan_events"],
             }
 
             latest_scan = connection.execute(
                 """
                 SELECT
-                    scan_session.id,
-                    scan_session.started_at,
-                    scan_session.completed_at,
-                    scan_session.status,
-                    scan_session.scan_root,
-                    scan_session.scanner_version,
-                    source.name AS source_name
-                FROM scan_session
-                JOIN source
-                    ON source.id = scan_session.source_id
-                ORDER BY scan_session.id DESC
+                    sr.id,
+                    sr.started_at,
+                    sr.completed_at,
+                    sr.status,
+                    r.path AS scan_root,
+                    sr.scanner_version,
+                    COALESCE(r.label, r.path) AS source_name,
+                    sr.scan_root_id,
+                    sr.summary_json
+                FROM scan_run sr
+                JOIN scan_root r
+                    ON r.id = sr.scan_root_id
+                ORDER BY sr.id DESC
                 LIMIT 1
                 """
             ).fetchone()
 
+            latest_dict: dict[str, Any] | None = None
+            if latest_scan is not None:
+                latest_dict = dict(latest_scan)
+                raw_summary = latest_dict.pop("summary_json", None)
+                latest_dict["summary"] = (
+                    json.loads(raw_summary) if raw_summary else None
+                )
+
             return {
-                "database": str(db_path),
+                "schema": "phase2",
+                "database": str(resolved_catalog_db),
                 "counts": counts,
-                "latest_scan": (
-                    dict(latest_scan)
-                    if latest_scan is not None
-                    else None
-                ),
+                "latest_scan": latest_dict,
             }
 
         finally:
@@ -257,34 +303,43 @@ def create_app(
 
     @application.get("/api/scans")
     def list_scans(limit: int = Query(default=50, ge=1, le=200)) -> dict[str, Any]:
-        """Return recent scan sessions from the SQLite catalogue."""
+        """Return recent Phase 2 ScanRuns from the SQLite catalogue."""
 
-        connection = connect(db_path)
+        connection = connect_catalog(resolved_catalog_db)
 
         try:
-            initialize_database(connection)
+            initialize_catalog(connection)
 
             rows = connection.execute(
                 """
                 SELECT
-                    scan_session.id,
-                    scan_session.started_at,
-                    scan_session.completed_at,
-                    scan_session.status,
-                    scan_session.scan_root,
-                    scan_session.scanner_version,
-                    source.name AS source_name
-                FROM scan_session
-                JOIN source
-                    ON source.id = scan_session.source_id
-                ORDER BY scan_session.id DESC
+                    sr.id,
+                    sr.started_at,
+                    sr.completed_at,
+                    sr.status,
+                    r.path AS scan_root,
+                    sr.scanner_version,
+                    COALESCE(r.label, r.path) AS source_name,
+                    sr.scan_root_id,
+                    sr.summary_json
+                FROM scan_run sr
+                JOIN scan_root r
+                    ON r.id = sr.scan_root_id
+                ORDER BY sr.id DESC
                 LIMIT ?
                 """,
                 (limit,),
             ).fetchall()
 
+            scans: list[dict[str, Any]] = []
+            for row in rows:
+                item = dict(row)
+                raw_summary = item.pop("summary_json", None)
+                item["summary"] = json.loads(raw_summary) if raw_summary else None
+                scans.append(item)
+
             return {
-                "scans": [dict(row) for row in rows],
+                "scans": scans,
             }
 
         finally:
@@ -308,31 +363,33 @@ def create_app(
     def _lookup_scanned_paths(
         target_paths: dict[str, str],
     ) -> dict[str, dict[str, Any]]:
-        """Map relative paths to their latest completed scan summary in SQLite."""
+        """Map relative paths to their latest completed Phase 2 ScanRun in SQLite."""
 
         if not target_paths:
             return {}
 
-        connection = connect(db_path)
+        connection = connect_catalog(resolved_catalog_db)
         try:
-            initialize_database(connection)
+            initialize_catalog(connection)
             rows = connection.execute(
                 """
                 SELECT
-                    s.id AS scan_session_id,
-                    s.scan_root,
-                    s.status,
-                    s.completed_at,
-                    s.started_at,
+                    sr.id AS scan_session_id,
+                    r.path AS scan_root,
+                    sr.status,
+                    sr.completed_at,
+                    sr.started_at,
                     (
                         SELECT COUNT(*)
-                        FROM source_copy sc
-                        WHERE sc.source_id = s.source_id
-                          AND sc.state = 'present'
+                        FROM file f
+                        WHERE f.scan_root_id = r.id
+                          AND f.state = 'present'
                     ) AS present_files
-                FROM scan_session s
-                WHERE s.status = 'completed'
-                ORDER BY s.id DESC
+                FROM scan_run sr
+                JOIN scan_root r
+                    ON r.id = sr.scan_root_id
+                WHERE sr.status = 'completed'
+                ORDER BY sr.id DESC
                 """
             ).fetchall()
         finally:
@@ -465,6 +522,14 @@ def create_app(
 
         return jobs.cancel_scan()
 
+    application.include_router(
+        create_inspector_router(
+            database_path=db_path,
+            catalog_database_path=resolved_catalog_db,
+            synthetic_database_path=resolved_synthetic_db,
+        )
+    )
+
     @application.get("/api/system")
     def system_info() -> dict[str, Any]:
         """Return sanitized runtime and configuration metadata."""
@@ -473,7 +538,8 @@ def create_app(
         return {
             "application": "bilder",
             "version": __version__,
-            "database": str(db_path),
+            "database": str(resolved_catalog_db),
+            "catalog_database": str(resolved_catalog_db),
             "base_path": effective_base_path or "/",
             "static_ui_enabled": resolved_static_dir is not None,
             "source": status.to_dict(),

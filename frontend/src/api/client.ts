@@ -23,7 +23,7 @@ function resolveApiBaseUrl(): string {
 const API_BASE_URL = resolveApiBaseUrl();
 
 // Static GitHub Pages builds opt into in-browser SQLite WASM via VITE_FORCE_WASM=true.
-const FORCE_WASM = import.meta.env.VITE_FORCE_WASM === "true";
+export const FORCE_WASM = import.meta.env.VITE_FORCE_WASM === "true";
 
 // Optional fallback when explicitly requested.
 const ALLOW_WASM_FALLBACK = import.meta.env.VITE_WASM_FALLBACK === "true";
@@ -36,11 +36,24 @@ export interface LatestScan {
     scan_root: string;
     scanner_version: string;
     source_name: string;
+    scan_root_id?: number;
+    summary?: Record<string, unknown> | null;
 }
 
 export interface Overview {
+    schema?: string;
     database: string;
     counts: {
+        photos?: number;
+        photos_active?: number;
+        photos_missing?: number;
+        files?: number;
+        files_present?: number;
+        files_missing?: number;
+        findings?: number;
+        scan_roots?: number;
+        scan_runs?: number;
+        scan_events?: number;
         sources: number;
         scan_sessions: number;
         file_versions: number;
@@ -148,6 +161,7 @@ export interface SystemInfo {
     application: string;
     version: string;
     database: string;
+    catalog_database?: string | null;
     base_path: string;
     static_ui_enabled: boolean;
     source: SourceStatus;
@@ -160,7 +174,7 @@ export interface HealthInfo {
     mode?: string;
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+export async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
     const response = await fetch(`${API_BASE_URL}${path}`, init);
 
     if (!response.ok) {
@@ -178,6 +192,8 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
     return response.json() as Promise<T>;
 }
+
+const request = apiRequest;
 
 export async function getOverview(): Promise<Overview> {
     if (FORCE_WASM) {

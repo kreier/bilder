@@ -4,6 +4,23 @@ All notable changes to Bilder are documented here.
 
 Bilder is in active early development. The changelog records development milestones, architectural freezes, and releases.
 
+## v0.3.0 — Phase 2B Data Inspector & Phase 2C Deterministic Catalogue Scanner (2026-12-26)
+
+### Phase 2C Deterministic Catalogue Scanner (`catalog.db`)
+- Implemented the deterministic Phase 2C filesystem → ADR 0001 SQLite scanner in [`src/bilder/scanner_v2.py`](src/bilder/scanner_v2.py):
+  - Deterministic sorted directory traversal skipping hidden/NAS system entries (`@eaDir`, `#recycle`, `.DS_Store`) and symlinks by default.
+  - Photo vs. non-photo classification (`Finding` records for videos, sidecars, and unsupported formats with structured evidence).
+  - Conservative logical `Photo` association grouping exact SHA-256 physical duplicates and same-folder RAW+JPEG companions without forcing conflicting merges.
+  - Fast incremental rescans (skipping re-hashing unchanged `size + mtime` files), in-place modification tracking (new `FileVersion` on stable `file_id`), move/rename detection (`file_moved`), and safe missing/restore reconciliation only on completed runs (never on cancel or unavailable roots).
+- Switched the background UI scanner ([`src/bilder/jobs.py`](src/bilder/jobs.py)), CLI (`bilder scan`), `/api/overview`, `/api/scans`, and **Browse** `✓ SCANNED` badges to write and read a clean ADR 0001 Phase 2 catalogue (`catalog.db` alongside `bilder.db`, or `BILDER_CATALOG_DATABASE`).
+
+### Read-Only Phase 2B Data Inspector (`#/database`)
+- Implemented the read-only SQLite query layer in [`src/bilder/inspector.py`](src/bilder/inspector.py) (`mode=ro`, `PRAGMA query_only = ON`) and `/api/inspector/*` endpoints in [`src/bilder/api/inspector.py`](src/bilder/api/inspector.py) covering all 9 Inspector areas: Dashboard, Photos, Files, FileVersions, Findings, Scan Roots, Scan Runs, Events, and Configuration.
+- Defaulted **Database** ([`frontend/src/pages/Database.tsx`](frontend/src/pages/Database.tsx)) directly to the clean **Live Phase 2 Catalogue** (`catalog.db`) so new deployments start empty with zero synthetic demo data; kept the 11-scenario synthetic fixture ([`src/bilder/synthetic.py`](src/bilder/synthetic.py)) strictly opt-in via the dataset selector.
+- Added multi-segment hash deep-linking (`#/database/photos/3`, `#/database/files/5`, `#/database/scan-runs/2`, etc.), updated **Overview** and **Scans** for Phase 2 metrics, and added comprehensive test coverage in [`tests/test_inspector.py`](tests/test_inspector.py) and [`tests/test_scanner_v2.py`](tests/test_scanner_v2.py).
+
+---
+
 ## v0.2.3 — Folder Size Estimator, Live UI Scanning & Phase 2 Schema Groundwork (2026-12-26)
 
 ### Metadata-Only Folder Estimator & Background UI Scanner

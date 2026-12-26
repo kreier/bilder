@@ -62,7 +62,7 @@ A deliberate **fresh total rebuild may create new opaque IDs**, while the catalo
 
 ## Phase 2B — Data Inspector
 
-**Next**
+**Completed (`v0.3.0`)**
 
 Build a read-only developer/admin interface for inspecting the SQLite catalogue.
 
@@ -102,7 +102,7 @@ Phase 2B is important because it gives us a way to **observe and validate the ca
 
 ## Phase 2C — Deterministic Catalogue / Scanner
 
-**After the Data Inspector**
+**Completed (`v0.3.0`)**
 
 Implement the complete deterministic filesystem → catalogue pipeline:
 

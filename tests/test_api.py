@@ -25,14 +25,16 @@ def test_health_and_overview_on_empty_database(tmp_path):
         overview = client.get("/api/overview")
         assert overview.status_code == 200
         payload = overview.json()
+        assert payload["schema"] == "phase2"
         assert payload["latest_scan"] is None
-        assert payload["counts"] == {
-            "sources": 0,
-            "scan_sessions": 0,
-            "file_versions": 0,
-            "source_copies": 0,
-            "file_observations": 0,
-        }
+        assert payload["counts"]["photos"] == 0
+        assert payload["counts"]["files"] == 0
+        assert payload["counts"]["file_versions"] == 0
+        assert payload["counts"]["findings"] == 0
+        assert payload["counts"]["scan_roots"] == 0
+        assert payload["counts"]["scan_runs"] == 0
+        assert payload["counts"]["sources"] == 0
+        assert payload["counts"]["scan_sessions"] == 0
 
 
 def test_base_path_prefix_and_static_serving(tmp_path):
@@ -170,12 +172,18 @@ def test_background_estimate_and_folder_scan_endpoints(tmp_path):
         assert scan_status["scan_session_id"] == 1
         assert scan_status["files_processed"] == 2
 
-        # 3. Verify SQLite overview and scans updated (excluding @eaDir)
+        # 3. Verify Phase 2 SQLite overview, scans, and Data Inspector updated (excluding @eaDir)
         overview = client.get("/bilder/api/overview").json()
-        assert overview["counts"]["file_observations"] == 2
+        assert overview["counts"]["photos"] == 2
+        assert overview["counts"]["files"] == 2
         assert overview["counts"]["file_versions"] == 2
-        assert overview["counts"]["scan_sessions"] == 1
+        assert overview["counts"]["scan_runs"] == 1
         assert overview["latest_scan"]["source_name"] == "Synthetic DS (1993)"
+
+        inspector_dash = client.get("/bilder/api/inspector/dashboard").json()
+        assert inspector_dash["dataset"] == "catalog"
+        assert inspector_dash["counts"]["photos"]["total"] == 2
+        assert inspector_dash["counts"]["files"]["present"] == 2
 
         # 4. Verify folder listing now flags 1993 as already scanned
         folders_after = client.get("/bilder/api/source/folders").json()
