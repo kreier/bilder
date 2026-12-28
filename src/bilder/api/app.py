@@ -43,6 +43,7 @@ from ..metadata import (
 )
 from .analysis import create_analysis_router
 from .collections import create_collections_router
+from .index import create_index_router
 from .inspector import create_inspector_router
 from .preservation import create_preservation_router
 from ..sources import (
@@ -174,6 +175,7 @@ def create_app(
     synthetic_database_path: str | Path | None = None,
     update_manager: UpdateManager | None = None,
     quarantine_dir: str | Path | None = None,
+    index_api_token: str | None = None,
 ) -> FastAPI:
     """Create and configure the Bilder FastAPI application."""
 
@@ -735,6 +737,12 @@ def create_app(
             catalog_database_path=resolved_catalog_db,
             job_manager=jobs,
             thumbnail_cache_dir=resolved_thumbnail_dir,
+        )
+    )
+    application.include_router(
+        create_index_router(
+            catalog_database_path=resolved_catalog_db,
+            api_token=index_api_token,
         )
     )
 
